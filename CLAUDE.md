@@ -1,0 +1,49 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A stdlib-only Python CLI (no dependencies, no AI) that fixes Instagram-reel recipes in a Mealie instance. Mealie's OpenGraph fallback puts the whole caption into `description` and leaves "Could not detect ingredients/instructions" placeholders. This tool reads those recipes via the Mealie REST API, parses the caption heuristically, and PATCHes back structured ingredients, steps, servings, times and notes. The target Mealie install is German: CLI output, help texts, note titles (e.g. `Original-Caption`), and canonical unit/food names are German. Code comments are English.
+
+## Commands
+
+```bash
+# All tests (unittest, no pytest)
+python3 -m unittest discover -s tests
+
+# Single file / single test
+python3 -m unittest tests.test_caption
+python3 -m unittest tests.test_ingredients.TestParseIngredient.test_quantities
+
+# Try the caption parser offline (no Mealie needed); --json dumps the ParsedRecipe
+python3 -m mealie_insta_parser parse-text caption.txt
+
+# Against Mealie (needs MEALIE_URL + MEALIE_TOKEN, read from env or ./.env)
+python3 -m mealie_insta_parser run --dry-run
+python3 -m mealie_insta_parser run --slug <slug> --force
+python3 -m mealie_insta_parser watch --interval 300
+```
+
+`--dry-run` never writes and simulates unit/food creation (created objects get `id: None`, shown as "(neu)"). There is no linter or formatter configured.
+
+## Architecture
+
+Pipeline, orchestrated by `process()` in `cli.py`:
+
+1. **Select** (`mealie.py`): `is_instagram()` checks `orgURL`; `needs_parsing()` is true only when ingredients and steps are all placeholders. `--force` skips that check.
+2. **Caption** (`caption.py`): `extract_caption()` gets the text from `description`. On re-parse, the stored `Original-Caption` note wins, because the description was already overwritten on the first run. `parse_caption()` returns a `ParsedRecipe` (ingredients with optional section titles, steps, notes, servings/times). Pure, heuristic: header matching, ingredient scoring, step detection, promo/hashtag/emoji stripping. `ParsedRecipe.ok` false means the recipe is left untouched.
+3. **Translate** (optional, `translate.py`): `detect_language()` is a local heuristic. For English recipes with `TRANSLATE_STEPS=1`, `TextTranslator` sends steps, name, description, section titles and tips to MyMemory and falls back to LibreTranslate (`TRANSLATE_URL`). Both cache under `~/.cache/mealie-insta-parser/`; caches are saved once at the end of `process()`. A single LibreTranslate `Translator` instance is shared between food matching and the text fallback.
+4. **Ingredients** (`ingredients.py`): `parse_ingredient()` (pure) splits a line into quantity/unit/food/note parts. `split_combined()` splits lines like "Salz und Pfeffer" into separate ingredients. `Resolver` matches against Mealie's unit and food lists in this order: existing name/plural/alias (also singularised, with leading descriptors dropped), then the built-in `EN_DE_FOODS` dictionary, then LibreTranslate. A translation is used only if it hits an existing food; otherwise the food is created under its original name. Missing units/foods are created through callbacks injected by `MealieClient.resolver()`; with `--no-create`, unknowns stay in the note.
+5. **Patch** (`mealie.py`): `build_patch()` builds the PATCH payload. It only fills servings/yield/times when the recipe has none, appends parsed notes, and re-adds the `Original-Caption` note. `cli.py` strips the old one first so `--force` doesn't duplicate it.
+
+`MealieClient` is a thin `urllib` wrapper. `Resolver` is built lazily once per run, and `note_translate` is reset per recipe because it depends on that recipe's language.
+
+## Tests
+
+Tests use `unittest` only. Translator tests (`test_translate.py`, `test_mymemory.py`) start a local `http.server` fake of LibreTranslate/MyMemory on port 0, with temp cache files. No test needs a real Mealie or network access.
+
+## Constraints
+
+- Keep the package stdlib-only (`dependencies = []` in `pyproject.toml`).
+- `.env` holds real credentials and is gitignored.
