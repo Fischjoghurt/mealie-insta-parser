@@ -47,3 +47,17 @@ Tests use `unittest` only. Translator tests (`test_translate.py`, `test_mymemory
 
 - Keep the package stdlib-only (`dependencies = []` in `pyproject.toml`).
 - `.env` holds real credentials and is gitignored.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in GitHub Issues (`Fischjoghurt/mealie-insta-parser`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
