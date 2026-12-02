@@ -147,7 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--token", help="API-Token (oder MEALIE_TOKEN)")
         sp.add_argument("--dry-run", action="store_true", help="nichts schreiben, nur anzeigen")
         sp.add_argument("--keep-name", action="store_true", help="Rezeptnamen nicht ändern")
-        sp.add_argument("--no-caption-note", action="store_true", help="Original-Caption nicht als Notiz speichern")
+        sp.add_argument("--no-caption-note", action="store_true", help="keine neue Notiz „Original-Caption“ anlegen (eine vorhandene bleibt erhalten; "
+                        "ohne Notiz ist späteres Neu-Parsen nicht möglich)")
         sp.add_argument("--no-create", action="store_true",
                         help="keine neuen Lebensmittel/Einheiten in Mealie anlegen (Unbekanntes landet in der Notiz)")
         sp.add_argument("--no-translate", action="store_true",
