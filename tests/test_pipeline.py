@@ -36,8 +36,11 @@ def options(**kw):
 
 
 class FakeLibreTranslate(BaseHTTPRequestHandler):
+    queries: list[str] = []
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeLibreTranslate.queries.append(body["q"])
         out = json.dumps({"translatedText": f"de {body['q']}", "detectedLanguage": {"language": "en"}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -107,7 +110,9 @@ class TestRecipeProcessor(unittest.TestCase):
         self.assertEqual(food_ids[0], food_ids[1])
         self.assertIsNotNone(food_ids[0])
 
-    def test_caches_can_be_saved_after_a_single_recipe(self):
+    def start_libretranslate(self) -> str:
+        """Fake LibreTranslate as TRANSLATE_URL, with an empty cache dir; returns that dir."""
+        FakeLibreTranslate.queries = []
         server = HTTPServer(("127.0.0.1", 0), FakeLibreTranslate)
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -116,12 +121,29 @@ class TestRecipeProcessor(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         os.environ["XDG_CACHE_HOME"] = tmp.name
         os.environ["TRANSLATE_URL"] = f"http://127.0.0.1:{server.server_port}"
+        return tmp.name
+
+    def test_german_recipe_is_not_sent_to_libretranslate(self):
+        self.start_libretranslate()
+        self.mealie.add_recipe(instagram_recipe("reel-en", ENGLISH_CAPTION))
+        processor = RecipeProcessor(self.client, options())
+
+        # SAMPLE_CAPTION is German and has foods unknown to Mealie (would be matched via translation)
+        self.assertEqual(self.process(processor, "reel-a").status, "updated")
+        self.assertEqual(FakeLibreTranslate.queries, [])
+
+        # the same processor still translates English recipes
+        self.assertEqual(self.process(processor, "reel-en").status, "updated")
+        self.assertTrue(FakeLibreTranslate.queries)
+
+    def test_caches_can_be_saved_after_a_single_recipe(self):
+        tmp = self.start_libretranslate()
         self.mealie.add_recipe(instagram_recipe("reel-en", ENGLISH_CAPTION))
 
         processor = RecipeProcessor(self.client, options())
         self.process(processor, "reel-en")
         processor.save_caches()
 
-        cache = Path(tmp.name) / "mealie-insta-parser" / "translations.json"
+        cache = Path(tmp) / "mealie-insta-parser" / "translations.json"
         self.assertTrue(cache.exists())
         self.assertTrue(json.loads(cache.read_text(encoding="utf-8")))

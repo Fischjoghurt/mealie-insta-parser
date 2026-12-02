@@ -118,8 +118,7 @@ class RecipeProcessor:
 
     def _get_resolver(self):
         if self._resolver is None and not self.args.no_structure:
-            self._resolver = self.client.resolver(dry_run=self.args.dry_run, create=not self.args.no_create,
-                                                  translate=self.libre)
+            self._resolver = self.client.resolver(dry_run=self.args.dry_run, create=not self.args.no_create)
         return self._resolver
 
     def process(self, recipe: dict | str, force: bool | None = None) -> RecipeResult:
@@ -179,11 +178,12 @@ class RecipeProcessor:
         recipe_for_patch["notes"] = [n for n in recipe.get("notes") or [] if n.get("title") != "Original-Caption"]
         resolver = self._get_resolver()
         if resolver:
-            # English recipe: notes like "to taste" -> "nach Geschmack" (glossary, then LibreTranslate)
-            libre = self.libre
-            resolver.note_translate = (
-                (lambda note: translate_note(note, libre)) if lang == "en" and not args.no_translate else None
-            )
+            # LibreTranslate only for English recipes: food matching ("chickpeas" -> "Kichererbse") and
+            # notes ("to taste" -> "nach Geschmack"). A German line must not come back as "Fakultatives".
+            english = lang == "en" and not args.no_translate
+            libre = self.libre if english else None
+            resolver.translate = libre
+            resolver.note_translate = (lambda note: translate_note(note, libre)) if english else None
         payload = build_patch(recipe_for_patch, parsed, caption, new_name,
                               keep_caption=not args.no_caption_note, resolver=resolver)
 
