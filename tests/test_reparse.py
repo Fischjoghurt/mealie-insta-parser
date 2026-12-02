@@ -1,6 +1,5 @@
 """HTTP-level tests for the Mealie recipe action `POST /reparse` ("Instagram neu parsen")."""
 
-import argparse
 import io
 import json
 import time
@@ -13,7 +12,7 @@ from mealie_insta_parser.mealie import MealieClient
 from mealie_insta_parser.pipeline import RecipeProcessor
 from mealie_insta_parser.server import ParserServer
 from tests.fake_mealie import SAMPLE_CAPTION, FakeMealie, instagram_recipe, parsed_recipe
-from tests.test_serve import RUN_FLAGS
+from tests.test_serve import OPTIONS
 
 
 def action_body(recipe):
@@ -38,7 +37,7 @@ class TestReparse(unittest.TestCase):
         patcher = mock.patch("sys.stdout", self.log)
         patcher.start()
         self.addCleanup(patcher.stop)
-        processor = RecipeProcessor(MealieClient(self.mealie.url, "t"), argparse.Namespace(**RUN_FLAGS))
+        processor = RecipeProcessor(MealieClient(self.mealie.url, "t"), OPTIONS)
         self.server = ParserServer(processor, host="127.0.0.1", port=0)
         self.server.start()
         self.addCleanup(self.server.stop)

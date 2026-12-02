@@ -1,6 +1,5 @@
 """Shutdown of `serve` (docker stop: SIGTERM, then 10 s grace): finish only the current job."""
 
-import argparse
 import io
 import json
 import os
@@ -18,7 +17,7 @@ from mealie_insta_parser.mealie import MealieClient
 from mealie_insta_parser.pipeline import RecipeProcessor
 from mealie_insta_parser.server import Job, JobKind, ParserServer
 from tests.fake_mealie import SAMPLE_CAPTION, FakeMealie, instagram_recipe
-from tests.test_serve import RUN_FLAGS, webhook_body
+from tests.test_serve import OPTIONS, webhook_body
 
 
 class TestShutdown(unittest.TestCase):
@@ -33,7 +32,7 @@ class TestShutdown(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def start_server(self, bulk_delay=0):
-        processor = RecipeProcessor(MealieClient(self.mealie.url, "t"), argparse.Namespace(**RUN_FLAGS))
+        processor = RecipeProcessor(MealieClient(self.mealie.url, "t"), OPTIONS)
         server = ParserServer(processor, host="127.0.0.1", port=0, bulk_delay=bulk_delay)
         server.start()
         self.addCleanup(server.stop)

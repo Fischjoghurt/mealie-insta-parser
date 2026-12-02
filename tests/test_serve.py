@@ -1,6 +1,5 @@
 """HTTP-level tests for `serve`: HTTP in, requests to a fake Mealie out."""
 
-import argparse
 import http.client
 import io
 import json
@@ -16,12 +15,11 @@ import urllib.request
 from unittest import mock
 
 from mealie_insta_parser.mealie import MealieClient
-from mealie_insta_parser.pipeline import RecipeProcessor
+from mealie_insta_parser.pipeline import ProcessOptions, RecipeProcessor
 from mealie_insta_parser.server import ParserServer
 from tests.fake_mealie import SAMPLE_CAPTION, FakeMealie, instagram_recipe, parsed_recipe
 
-RUN_FLAGS = dict(dry_run=False, force=False, keep_name=False, no_caption_note=False, no_create=False,
-                 no_translate=True, no_structure=False, verbose=False)
+OPTIONS = ProcessOptions(translate=False)
 
 
 def apprise_extra(value: str) -> str:
@@ -62,7 +60,7 @@ class TestServe(unittest.TestCase):
             patcher = mock.patch(name, stream)
             patcher.start()
             self.addCleanup(patcher.stop)
-        processor = RecipeProcessor(MealieClient(self.mealie.url, "t"), argparse.Namespace(**RUN_FLAGS))
+        processor = RecipeProcessor(MealieClient(self.mealie.url, "t"), OPTIONS)
         self.server = ParserServer(processor, host="127.0.0.1", port=0)
         self.server.start()
         self.addCleanup(self.server.stop)
