@@ -3,9 +3,11 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from mealie_insta_parser.caption import parse_caption
 from mealie_insta_parser.translate import MyMemoryTranslator, Translation, TranslationUnavailable, Translator
@@ -21,6 +23,7 @@ class FakeMyMemory:
         self.down = down
         self.email = email
         self.chars_sent = 0
+        self.daily_limit = 50_000 if email else 5_000
         self.calls = []
         self.resets = 0
         self.saved = 0
@@ -217,7 +220,7 @@ class TestLifecycle(unittest.TestCase):
         self.assertIsNone(t.usage())  # nothing sent yet
         t.for_recipe(ENGLISH).text("Stir.")
         self.assertEqual(t.usage(), (5, 5_000))
-        mm.email = "me@example.org"
+        mm.daily_limit = 50_000
         self.assertEqual(t.usage(), (5, 50_000))
 
 
@@ -279,9 +282,11 @@ class TestExistingCacheFilesStayReadable(unittest.TestCase):
         self.assertEqual(t.chars_sent, 0)
 
     def test_default_file_names(self):
-        t = Translator("http://x", cache_path=None)
-        self.assertEqual(t.cache.path.name, "translations.json")
-        self.assertEqual(MyMemoryTranslator().cache.path.name, "mymemory.json")
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.dir)}):  # never the user's ~/.cache
+            libre = Translator("http://x", cache_path=None)
+            mymemory = MyMemoryTranslator()
+        self.assertEqual(libre.cache.path, self.dir / "mealie-insta-parser" / "translations.json")
+        self.assertEqual(mymemory.cache.path, self.dir / "mealie-insta-parser" / "mymemory.json")
 
 
 if __name__ == "__main__":

@@ -127,8 +127,8 @@ def _ref(obj: dict | None) -> dict | None:
 
 
 def build_ingredients(parsed: ParsedRecipe, resolver: Resolver | None,
-                      translation: RecipeTranslation | None = None) -> list[dict]:
-    """Mealie ingredients for `parsed`; `translation` is the recipe's view, passed on to the Resolver."""
+                      view: RecipeTranslation | None = None) -> list[dict]:
+    """Mealie ingredients for `parsed`; `view` is the recipe's translation view, passed on to the Resolver."""
     out = []
     for ing in parsed.ingredients:
         title = ing.title
@@ -136,7 +136,7 @@ def build_ingredients(parsed: ParsedRecipe, resolver: Resolver | None,
             item = {"referenceId": str(uuid.uuid4()), "title": title, "originalText": ing.text}
             title = None
             if resolver:
-                resolved = resolver.resolve(parse_ingredient(line), translation)
+                resolved = resolver.resolve(parse_ingredient(line), view)
                 item.update(resolved, unit=_ref(resolved["unit"]), food=_ref(resolved["food"]), originalText=ing.text)
             else:
                 item.update(note=line, quantity=0, unit=None, food=None)
@@ -146,9 +146,9 @@ def build_ingredients(parsed: ParsedRecipe, resolver: Resolver | None,
 
 def build_patch(recipe: dict, parsed: ParsedRecipe, original_caption: str,
                 new_name: str | None = None, keep_caption: bool = True,
-                resolver: Resolver | None = None, translation: RecipeTranslation | None = None) -> dict:
+                resolver: Resolver | None = None, view: RecipeTranslation | None = None) -> dict:
     """Build the PATCH payload for Mealie from a parsed caption."""
-    ingredients = build_ingredients(parsed, resolver, translation)
+    ingredients = build_ingredients(parsed, resolver, view)
 
     steps = [
         {"id": str(uuid.uuid4()), "title": st.title or "", "summary": "", "text": st.text, "ingredientReferences": []}

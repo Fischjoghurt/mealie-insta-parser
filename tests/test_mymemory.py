@@ -77,6 +77,10 @@ class TestMyMemory(Base):
         self.mm(email="me@example.org")("Stir.")
         self.assertEqual(FakeMyMemory.requests[0]["de"], "me@example.org")
 
+    def test_daily_limit_depends_on_email(self):
+        self.assertEqual(self.mm().daily_limit, 5_000)
+        self.assertEqual(self.mm(email="me@example.org").daily_limit, 50_000)
+
     def test_cache(self):
         t = self.mm()
         t("Stir well.")

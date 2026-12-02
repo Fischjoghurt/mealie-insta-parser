@@ -21,7 +21,10 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from .caption import ParsedRecipe
 
 
 def default_cache_path() -> Path:
@@ -66,7 +69,21 @@ class Cache:
             print(f"{self.label} nicht gespeichert: {e}", file=sys.stderr)
 
 
-class Translator:
+class _Adapter:
+    """What both adapters share: a cache and an outage that lasts until `reset_failure()`."""
+
+    cache: Cache
+    _unavailable: str | None = None  # set after the first failure, until reset_failure()
+
+    def reset_failure(self) -> None:
+        """Ask the service again after an outage; the cache is kept."""
+        self._unavailable = None
+
+    def save(self) -> None:
+        self.cache.save()
+
+
+class Translator(_Adapter):
     """LibreTranslate adapter: translates text to `target`. Returns None if the text already is in
     `target`; raises TranslationUnavailable when the server fails (and from then on, until reset_failure())."""
 
@@ -77,14 +94,6 @@ class Translator:
         self.api_key = api_key
         self.timeout = timeout
         self.cache = Cache(cache_path if cache_path is not None else default_cache_path(), "Übersetzungs-Cache")
-        self._unavailable: str | None = None  # set after the first failure, until reset_failure()
-
-    def reset_failure(self) -> None:
-        """Ask the server again after an outage; the cache is kept."""
-        self._unavailable = None
-
-    def save(self) -> None:
-        self.cache.save()
 
     def __call__(self, text: str) -> str | None:
         key = f"{self.target}:{text.strip().lower()}"
@@ -145,7 +154,7 @@ def _chunks(text: str, limit: int = MAX_BYTES) -> list[str]:
     return [p for p in pieces if p]
 
 
-class MyMemoryTranslator:
+class MyMemoryTranslator(_Adapter):
     """MyMemory /get adapter. 5,000 chars/day anonymously, 50,000 with an email (`de` parameter).
     Raises TranslationUnavailable on quota/network problems (and from then on, until reset_failure())."""
 
@@ -159,14 +168,11 @@ class MyMemoryTranslator:
         self.chars_sent = 0
         self.cache = Cache(cache_path if cache_path is not None else default_cache_path().with_name("mymemory.json"),
                            "MyMemory-Cache")
-        self._unavailable: str | None = None  # set after the first failure, until reset_failure()
 
-    def reset_failure(self) -> None:
-        """Ask MyMemory again after a quota/network failure; the cache is kept."""
-        self._unavailable = None
-
-    def save(self) -> None:
-        self.cache.save()
+    @property
+    def daily_limit(self) -> int:
+        """Approximate characters per day: 5,000 anonymously, 50,000 with an email."""
+        return 50_000 if self.email else 5_000
 
     def _get(self, q: str) -> str:
         import html
@@ -320,10 +326,10 @@ class Translation:
         self._warned: set[str] = set()  # services already warned about in this outage
 
     @classmethod
-    def from_env(cls, options) -> "Translation":
-        """LibreTranslate if TRANSLATE_URL is set; MyMemory if TRANSLATE_STEPS is on; nothing with
-        `options.translate` off."""
-        if not options.translate:
+    def from_env(cls, enabled: bool = True) -> "Translation":
+        """LibreTranslate if TRANSLATE_URL is set; MyMemory if TRANSLATE_STEPS is on; nothing if not
+        `enabled` (`--no-translate`)."""
+        if not enabled:
             return cls(enabled=False)
         target = os.environ.get("TRANSLATE_TARGET", "de")
         url = os.environ.get("TRANSLATE_URL")
@@ -336,26 +342,44 @@ class Translation:
         """The view for one recipe; the only place that decides by language what gets translated."""
         return RecipeTranslation(self, detect_language(caption))
 
+    def _adapters(self) -> list[_Adapter]:
+        return [a for a in (self.mymemory, self.libre) if a]
+
     def new_job(self) -> None:
         """Ask both services again after an outage (and warn again); caches are kept."""
         self._warned.clear()
-        for adapter in (self.mymemory, self.libre):
-            if adapter:
-                adapter.reset_failure()
+        for adapter in self._adapters():
+            adapter.reset_failure()
 
     def save(self) -> None:
         """Persist every configured cache; cheap if nothing changed."""
-        for adapter in (self.mymemory, self.libre):
-            if adapter:
-                adapter.save()
+        for adapter in self._adapters():
+            adapter.save()
 
     def usage(self) -> tuple[int, int] | None:
         """(characters sent to MyMemory, approximate daily limit), or None if nothing was sent."""
         if not self.mymemory or not self.mymemory.chars_sent:
             return None
-        return self.mymemory.chars_sent, 50_000 if self.mymemory.email else 5_000
+        return self.mymemory.chars_sent, self.mymemory.daily_limit
 
-    # -- calls into the adapters (never raise) --------------------------------
+    # -- calls for the views (never raise) ------------------------------------
+    def text(self, s: str) -> tuple[str | None, int]:
+        """MyMemory, else LibreTranslate. Returns (translation or None, characters sent to MyMemory)."""
+        sent = 0
+        result = None
+        if self.mymemory:
+            before = self.mymemory.chars_sent
+            result = self._mymemory(s)
+            sent = self.mymemory.chars_sent - before
+        if result is None and self.libre:
+            result = self.phrase(s)
+        return result, sent
+
+    def phrase(self, s: str) -> str | None:
+        """A food line or note part via LibreTranslate; None if not translated (already German,
+        no LibreTranslate, or an outage)."""
+        return self._libre(s) if self.libre else None
+
     def _warn_once(self, service: str, message: str) -> None:
         if service not in self._warned:
             self._warned.add(service)
@@ -399,30 +423,25 @@ class RecipeTranslation:
         """Step/name/description/title/tip: MyMemory, else LibreTranslate, else the original."""
         if not self.translates_text or not s or not s.strip():
             return s
-        before = self._t.mymemory.chars_sent
-        result = self._t._mymemory(s)
-        self.chars_sent += self._t.mymemory.chars_sent - before
-        if result is None and self._t.libre:
-            result = self._t._libre(s)
+        result, sent = self._t.text(s)
+        self.chars_sent += sent
         return result or s
 
     def food(self, line: str) -> str | None:
         """A whole ingredient line via LibreTranslate, for food matching; None if not translated."""
-        if not self._english or not self._t.libre:
-            return None
-        return self._t._libre(line)
+        return self._t.phrase(line) if self._english else None
 
     def note(self, s: str) -> str:
         """An ingredient note: glossary first, then LibreTranslate for the rest."""
         if not self._english:
             return s
-        return translate_note(s, self._t._libre if self._t.libre else None)
+        return translate_note(s, self._t.phrase)
 
     def record_match(self, original: str, food_name: str) -> None:
         """Called by the Resolver when a translated line matched an existing food."""
         self.matches.append((original, food_name))
 
-    def apply(self, parsed, name: str | None) -> str | None:
+    def apply(self, parsed: ParsedRecipe, name: str | None) -> str | None:
         """Translate steps, step/ingredient section titles, description and notes of `parsed` in place.
         Returns the translated name (or the given one, None stays None)."""
         if not self.translates_text:

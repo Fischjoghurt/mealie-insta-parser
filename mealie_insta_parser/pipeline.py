@@ -106,7 +106,7 @@ class RecipeProcessor:
                  translation: Translation | None = None) -> None:
         self.client = client
         self.options = options or ProcessOptions()
-        self.translation = translation if translation is not None else Translation.from_env(self.options)
+        self.translation = translation if translation is not None else Translation.from_env(self.options.translate)
         self._resolver = None
 
     def new_job(self) -> None:
@@ -174,7 +174,7 @@ class RecipeProcessor:
         recipe_for_patch = dict(recipe)
         recipe_for_patch["notes"] = [n for n in recipe.get("notes") or [] if n.get("title") != "Original-Caption"]
         payload = build_patch(recipe_for_patch, parsed, caption, new_name,
-                              keep_caption=opts.caption_note, resolver=self._get_resolver(), translation=view)
+                              keep_caption=opts.caption_note, resolver=self._get_resolver(), view=view)
 
         print(f"{'~' if opts.dry_run else '✓'} {slug}: {len(payload['recipeIngredient'])} Zutaten, "
               f"{len(parsed.steps)} Schritte{translated_info}")
@@ -196,4 +196,5 @@ class RecipeProcessor:
         usage = self.translation.usage()
         if usage:
             chars, limit = usage
-            print(f"MyMemory: {chars} Zeichen in diesem Lauf (Tageslimit ca. {limit:,})".replace(",", "."))
+            limit_s = f"{limit:,}".replace(",", ".")
+            print(f"MyMemory: {chars} Zeichen in diesem Lauf (Tageslimit ca. {limit_s})")
