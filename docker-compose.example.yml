@@ -6,7 +6,10 @@ services:
   insta-parser:
     build: ./mealie-insta-parser
     restart: unless-stopped
-    mem_limit: 128M
+    deploy:
+      resources:
+        limits:
+          memory: 128M
     depends_on:
       - mealie
       - libretranslate
