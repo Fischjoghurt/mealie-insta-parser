@@ -138,10 +138,21 @@ def webhook_jobs(body: dict) -> list[Job]:
     return [Job(RECIPE, slug=slug, force=False, source="webhook")]
 
 
+def reparse_jobs(body: dict) -> list[Job]:
+    """Mealie recipe action ("Instagram neu parsen", POST): the whole recipe arrives as `content`.
+    Always forced, so an already parsed recipe is re-parsed from its stored Original-Caption."""
+    content = body.get("content")
+    slug = content.get("slug") if isinstance(content, dict) else None
+    if not slug or not isinstance(slug, str):
+        raise BadRequest("content.slug fehlt")
+    log(f"Rezeptaktion: Neu-Parsen für {slug}, Auftrag eingereiht")
+    return [Job(RECIPE, slug=slug, force=True, source="reparse")]
+
+
 class ParserServer:
     def __init__(self, processor: RecipeProcessor, host: str = "0.0.0.0", port: int = 8080) -> None:
         self.worker = Worker(processor)
-        self.routes: dict[str, Callable[[dict], list[Job]]] = {"/webhook": webhook_jobs}
+        self.routes: dict[str, Callable[[dict], list[Job]]] = {"/webhook": webhook_jobs, "/reparse": reparse_jobs}
         self._httpd = ThreadingHTTPServer((host, port), _handler_for(self))
         self._httpd.daemon_threads = True
         self._thread: threading.Thread | None = None
