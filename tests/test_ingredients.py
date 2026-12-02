@@ -4,6 +4,8 @@ from mealie_insta_parser.ingredients import Resolver, parse_ingredient, split_co
 from mealie_insta_parser.translate import Translation, translate_note
 
 ENGLISH = "Add the oil to the pan and stir it for 5 minutes."
+GERMAN = "Die Zwiebel und den Knoblauch in der Pfanne mit dem Öl anbraten."
+UNCLEAR = "Pasta Paprika"
 
 UNITS = [
     {"id": "u-g", "name": "Gramm", "abbreviation": "g"},
@@ -35,9 +37,14 @@ def resolver(create=True):
     return r, created
 
 
-def resolve(text, create=True):
+def english_view():
+    """English recipe without any service: food dictionary and note glossary only."""
+    return Translation().for_recipe(ENGLISH)
+
+
+def resolve(text, create=True, view=None):
     r, created = resolver(create)
-    res = r.resolve(parse_ingredient(text))
+    res = r.resolve(parse_ingredient(text), view)
     return (
         res["quantity"],
         (res["unit"] or {}).get("name"),
@@ -109,14 +116,44 @@ class TestResolver(unittest.TestCase):
                 self.assertEqual(created, [])
 
     def test_english_maps_to_german(self):
-        self.assertEqual(resolve("500ml heavy cream")[0][2], "Sahne")
-        self.assertEqual(resolve("4 tbsp fresh parsley")[0], (4, "Esslöffel", "Petersilie", "fresh"))
-        self.assertEqual(resolve("4 tbsp oil")[0][:3], (4, "Esslöffel", "Öl"))
+        view = english_view()
+        self.assertEqual(resolve("500ml heavy cream", view=view)[0][2], "Sahne")
+        self.assertEqual(resolve("4 tbsp fresh parsley", view=view)[0], (4, "Esslöffel", "Petersilie", "frisch"))
+        self.assertEqual(resolve("4 tbsp oil", view=view)[0][:3], (4, "Esslöffel", "Öl"))
 
     def test_chili_oil_is_not_oil(self):
-        got, created = resolve("2 tbsp chili oil")
+        got, created = resolve("2 tbsp chili oil", view=english_view())
         self.assertEqual(got[2], "Chili-Öl")
         self.assertEqual(created, ["Chili-Öl"])
+
+    def test_dictionary_not_used_for_german_recipe(self):
+        # German "Paprika" is the vegetable; the English dictionary would turn it into the spice
+        view = Translation().for_recipe(GERMAN)
+        got, created = resolve("2 Paprika", view=view)
+        self.assertEqual(got[2], "Paprika")
+        self.assertEqual(created, ["Paprika"])
+        got, created = resolve("250 g Pasta", view=view)
+        self.assertEqual(got[2], "Pasta")
+        self.assertEqual(created, ["Pasta"])
+
+    def test_dictionary_only_for_english_recipes(self):
+        views = {
+            "unclear": Translation().for_recipe(UNCLEAR),
+            "no-translate": Translation(enabled=False).for_recipe(ENGLISH),
+            "no view": None,
+        }
+        for label, view in views.items():
+            with self.subTest(view=label):
+                got, created = resolve("1 tbsp olive oil", view=view)
+                self.assertEqual(got[2], "Olive oil")
+                self.assertEqual(created, ["Olive oil"])
+
+    def test_dictionary_used_for_english_recipe(self):
+        got, created = resolve("1 tbsp olive oil", view=english_view())
+        self.assertEqual(got[2], "Olivenöl")
+        self.assertEqual(created, ["Olivenöl"])
+        got, created = resolve("2 paprika", view=english_view())
+        self.assertEqual((got[2], created), ("Paprikapulver", []))
 
     def test_unknown_food_created(self):
         got, created = resolve("400 g Sojaskyr")

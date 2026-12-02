@@ -238,6 +238,23 @@ class TestResult(RebuildCase):
         self.assertEqual(first["unit"]["id"], "u1")
         self.assertEqual(first["food"]["id"], "f1")
 
+    def test_german_recipe_skips_english_dictionary(self):
+        # "Paprika" is the vegetable here, not the spice; "Pasta" stays "Pasta"
+        caption = ("Pasta mit Paprika\nZutaten:\n250 g Pasta\n2 Paprika\nZubereitung:\n"
+                   "Die Paprika in Streifen schneiden und mit der Pasta in die Pfanne geben.")
+        created = []
+
+        def create_food(name):
+            created.append(name)
+            return {"id": None, "name": name}
+
+        res = Resolver([], [{"id": "f1", "name": "Paprikapulver"}], create_food=create_food)
+        result = rebuild_recipe(recipe(description=caption), translation=Translation(), resolver=lambda: res)
+        self.assertEqual(result.view.language, "de")
+        foods = [i["food"]["name"] for i in result.payload["recipeIngredient"]]
+        self.assertEqual(foods, ["Pasta", "Paprika"])
+        self.assertEqual(created, ["Pasta", "Paprika"])
+
 
 class TestHelpers(unittest.TestCase):
     def test_is_instagram(self):
