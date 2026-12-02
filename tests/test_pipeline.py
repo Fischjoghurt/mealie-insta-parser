@@ -1,0 +1,127 @@
+import argparse
+import contextlib
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+from mealie_insta_parser.mealie import MealieClient
+from mealie_insta_parser.pipeline import RecipeProcessor
+from tests.fake_mealie import SAMPLE_CAPTION, FakeMealie, instagram_recipe, parsed_recipe
+
+ENGLISH_CAPTION = """Crispy chickpea bowl
+
+Ingredients:
+- 1 can chickpeas
+- 1 tbsp olive oil
+- 1 cup rice
+- 2 tbsp frobnicated zorblax
+
+Instructions:
+Preheat the oven to 200C.
+Toss chickpeas with oil and roast for 25 minutes.
+Serve over rice."""
+
+
+def options(**kw):
+    defaults = dict(dry_run=False, force=False, keep_name=False, no_caption_note=False, no_create=False,
+                    no_translate=False, no_structure=False, verbose=False)
+    defaults.update(kw)
+    return argparse.Namespace(**defaults)
+
+
+class FakeLibreTranslate(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        out = json.dumps({"translatedText": f"de {body['q']}", "detectedLanguage": {"language": "en"}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *args):
+        pass
+
+
+class TestRecipeProcessor(unittest.TestCase):
+    def setUp(self):
+        self.mealie = FakeMealie(recipes=[
+            instagram_recipe("reel-a", SAMPLE_CAPTION),
+            instagram_recipe("reel-b", SAMPLE_CAPTION),
+            parsed_recipe("reel-done"),
+        ])
+        self.mealie.start()
+        self.addCleanup(self.mealie.stop)
+        self.client = MealieClient(self.mealie.url, "t")
+        env = mock.patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        for key in ("TRANSLATE_URL", "TRANSLATE_STEPS"):
+            os.environ.pop(key, None)
+
+    def process(self, processor, *a, **kw):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return processor.process(*a, **kw)
+
+    def test_updated_result(self):
+        result = self.process(RecipeProcessor(self.client, options()), "reel-a")
+        self.assertEqual((result.slug, result.status), ("reel-a", "updated"))
+        self.assertEqual(result.ingredients, 6)
+        self.assertEqual(result.steps, 3)
+        self.assertEqual([s for s, _ in self.mealie.patches], ["reel-a"])
+
+    def test_already_parsed_is_skipped_with_reason(self):
+        result = self.process(RecipeProcessor(self.client, options()), "reel-done")
+        self.assertEqual((result.status, result.reason), ("skipped", "already_parsed"))
+        self.assertEqual(self.mealie.patches, [])
+
+    def test_force_per_call_overrides_options(self):
+        result = self.process(RecipeProcessor(self.client, options()), "reel-done", force=True)
+        self.assertEqual(result.status, "updated")
+
+    def test_mealie_error_is_a_failed_result(self):
+        self.mealie.fail("reel-a")
+        result = self.process(RecipeProcessor(self.client, options()), "reel-a")
+        self.assertEqual(result.status, "failed")
+        self.assertIn("500", result.reason)
+
+    def test_unparseable_caption_is_skipped(self):
+        self.mealie.add_recipe(instagram_recipe("reel-x", "Nur ein Video ohne Rezept 🎥"))
+        result = self.process(RecipeProcessor(self.client, options()), "reel-x")
+        self.assertEqual((result.status, result.reason), ("skipped", "no_ingredients"))
+
+    def test_processor_is_reusable_and_creates_foods_only_once(self):
+        processor = RecipeProcessor(self.client, options())
+        self.process(processor, "reel-a")
+        self.process(processor, "reel-b")
+        self.assertEqual(len(self.mealie.patches), 2)
+        created = [b["name"] for p, b in self.mealie.posts if p == "/api/foods"]
+        self.assertEqual(created.count("Spaghetti"), 1)
+        food_ids = [{(i.get("food") or {}).get("name"): (i.get("food") or {}).get("id")
+                     for i in payload["recipeIngredient"]}["Spaghetti"] for _, payload in self.mealie.patches]
+        self.assertEqual(food_ids[0], food_ids[1])
+        self.assertIsNotNone(food_ids[0])
+
+    def test_caches_can_be_saved_after_a_single_recipe(self):
+        server = HTTPServer(("127.0.0.1", 0), FakeLibreTranslate)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        os.environ["XDG_CACHE_HOME"] = tmp.name
+        os.environ["TRANSLATE_URL"] = f"http://127.0.0.1:{server.server_port}"
+        self.mealie.add_recipe(instagram_recipe("reel-en", ENGLISH_CAPTION))
+
+        processor = RecipeProcessor(self.client, options())
+        self.process(processor, "reel-en")
+        processor.save_caches()
+
+        cache = Path(tmp.name) / "mealie-insta-parser" / "translations.json"
+        self.assertTrue(cache.exists())
+        self.assertTrue(json.loads(cache.read_text(encoding="utf-8")))
