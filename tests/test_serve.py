@@ -11,6 +11,7 @@ import sys
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from unittest import mock
 
@@ -23,12 +24,21 @@ RUN_FLAGS = dict(dry_run=False, force=False, keep_name=False, no_caption_note=Fa
                  no_translate=True, no_structure=False, verbose=False)
 
 
+def apprise_extra(value: str) -> str:
+    """A payload extra as it arrives from Mealie v3.31.0 via Apprise json://.
+
+    Mealie puts the extras into the notifier URL as `:key=value` query params using `urlencode`
+    (spaces become `+`). Apprise reads them back with `parse_qsd(plus_to_space=False)` and then
+    unquotes once more in `NotifyJSON.parse_url`, so the `+` survives where spaces were."""
+    return urllib.parse.unquote(urllib.parse.unquote(urllib.parse.urlencode({"v": value})[2:]))
+
+
 def webhook_body(event_type, **document):
-    """Mealie's Apprise json:// payload: document_data is itself a JSON string."""
+    """Mealie's Apprise json:// payload: document_data is a JSON string, transported like the real thing."""
     return {
-        "title": "Recipe Created", "body": "…", "type": "info",
+        "version": "1.0", "title": "Recipe Created", "message": "…", "attachments": [], "type": "info",
         "event_type": event_type, "integration_id": "default", "event_id": "e1",
-        "timestamp": "2026-12-02T10:00:00", "document_data": json.dumps(document),
+        "timestamp": "2026-12-02T10:00:00", "document_data": apprise_extra(json.dumps(document)),
     }
 
 
@@ -213,6 +223,11 @@ class TestServe(unittest.TestCase):
     def test_broken_json_is_400(self):
         self.assertEqual(self.request("POST", "/webhook", raw=b"{kaputt"), 400)
         self.assertEqual(self.request("POST", "/webhook", raw=b"[1, 2]"), 400)
+        self.assertEqual(self.mealie.requests, [])
+
+    def test_broken_document_data_is_400(self):
+        body = dict(webhook_body("recipe_created"), document_data="{kaputt")
+        self.assertEqual(self.request("POST", "/webhook", raw=json.dumps(body).encode()), 400)
         self.assertEqual(self.mealie.requests, [])
 
 

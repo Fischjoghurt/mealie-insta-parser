@@ -169,6 +169,18 @@ def _log_dropped(job: Job) -> None:
 # --------------------------------------------------------------------------
 
 
+def _decode_document_data(raw: str):
+    """Mealie passes document_data to Apprise as a urlencoded `:document_data=` URL param, and
+    Apprise decodes it without turning `+` back into spaces, so `{"a": "b"}` arrives as
+    `{"a":+"b"}`. Fall back to restoring the spaces; the fields we read (slugs) never contain `+`."""
+    for candidate in (raw, raw.replace("+", " ")):
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            pass
+    raise BadRequest(f"document_data ist kein gültiges JSON: {raw[:200]!r}")
+
+
 def webhook_jobs(body: dict) -> list[Job]:
     """Mealie notifier (Apprise json://): only recipe_created is acted on (loop guard against
     the recipe_updated our own PATCH triggers)."""
@@ -178,10 +190,7 @@ def webhook_jobs(body: dict) -> list[Job]:
         return []
     document = body.get("document_data") or {}
     if isinstance(document, str):
-        try:
-            document = json.loads(document)
-        except json.JSONDecodeError as e:
-            raise BadRequest("document_data ist kein gültiges JSON") from e
+        document = _decode_document_data(document)
     if not isinstance(document, dict):
         raise BadRequest("document_data ist kein JSON-Objekt")
     slug = document.get("recipe_slug")
