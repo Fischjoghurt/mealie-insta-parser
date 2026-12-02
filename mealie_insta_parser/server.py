@@ -20,6 +20,7 @@ import json
 import queue
 import sys
 import threading
+import time
 import traceback
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +31,9 @@ from .pipeline import FAILED, SKIPPED, UPDATED, RecipeProcessor
 
 # Job kinds
 RECIPE = "recipe"  # one recipe by slug; force=False only parses placeholder recipes
+ALL = "all"  # every unparsed Instagram recipe (like `run`), after the bulk delay
+
+DEFAULT_BULK_DELAY = 10.0  # seconds; gives Mealie time to import a bulk batch in the background
 
 
 def log(message: str) -> None:
@@ -51,10 +55,11 @@ class Job:
 class Worker:
     """Single consumer of the job queue. Runs in its own thread."""
 
-    def __init__(self, processor: RecipeProcessor) -> None:
+    def __init__(self, processor: RecipeProcessor, bulk_delay: float = DEFAULT_BULK_DELAY) -> None:
         self.processor = processor
+        self.bulk_delay = bulk_delay
         self.jobs: queue.Queue[Job | None] = queue.Queue()
-        self._handlers: dict[str, Callable[[Job], None]] = {RECIPE: self._run_recipe}
+        self._handlers: dict[str, Callable[[Job], None]] = {RECIPE: self._run_recipe, ALL: self._run_all}
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -110,6 +115,19 @@ class Worker:
             log(f"✗ {slug}: fehlgeschlagen: {result.reason}")
 
 
+    def _run_all(self, job: Job) -> None:
+        # Sleeping here (not in the HTTP handler) keeps the response fast and the pass serialized
+        if self.bulk_delay > 0:
+            log(f"Durchlauf in {self.bulk_delay:g}s …")
+            time.sleep(self.bulk_delay)
+        counts = {UPDATED: 0, SKIPPED: 0, FAILED: 0}
+        for summary in self.processor.client.iter_recipes():
+            if is_instagram(summary):
+                counts[self.processor.process(summary).status] += 1
+        log(f"Durchlauf ({job.source or 'alle'}): {counts[UPDATED]} aktualisiert, "
+            f"{counts[SKIPPED]} übersprungen, {counts[FAILED]} fehlgeschlagen")
+
+
 # --------------------------------------------------------------------------
 # Routes: payload -> jobs
 # --------------------------------------------------------------------------
@@ -132,15 +150,17 @@ def webhook_jobs(body: dict) -> list[Job]:
         raise BadRequest("document_data ist kein JSON-Objekt")
     slug = document.get("recipe_slug")
     if not slug:
-        log("Webhook: recipe_created ohne recipe_slug ignoriert")
-        return []
+        # Bulk import: only a report_id; Mealie imports the recipes in the background
+        log("Webhook: recipe_created ohne recipe_slug (Massenimport), Durchlauf eingereiht")
+        return [Job(ALL, force=False, source="massenimport")]
     log(f"Webhook: recipe_created für {slug}, Auftrag eingereiht")
     return [Job(RECIPE, slug=slug, force=False, source="webhook")]
 
 
 class ParserServer:
-    def __init__(self, processor: RecipeProcessor, host: str = "0.0.0.0", port: int = 8080) -> None:
-        self.worker = Worker(processor)
+    def __init__(self, processor: RecipeProcessor, host: str = "0.0.0.0", port: int = 8080,
+                 bulk_delay: float = DEFAULT_BULK_DELAY) -> None:
+        self.worker = Worker(processor, bulk_delay=bulk_delay)
         self.routes: dict[str, Callable[[dict], list[Job]]] = {"/webhook": webhook_jobs}
         self._httpd = ThreadingHTTPServer((host, port), _handler_for(self))
         self._httpd.daemon_threads = True
