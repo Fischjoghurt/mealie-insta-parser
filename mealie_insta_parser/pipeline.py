@@ -13,9 +13,12 @@ import sys
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .caption import ParsedRecipe, better_name, extract_caption, parse_caption
-from .mealie import MealieClient, MealieError, build_patch, needs_parsing
+from .caption import ParsedRecipe
+from .mealie import MealieClient, MealieError
+from .rebuild import SkipReason, rebuild_recipe
 from .translate import Translation
+
+__all__ = ["ProcessOptions", "RecipeProcessor", "RecipeResult", "SkipReason", "Status", "format_parsed"]
 
 @dataclass(frozen=True)
 class ProcessOptions:
@@ -36,10 +39,11 @@ class Status(StrEnum):
     FAILED = "failed"
 
 
-class SkipReason(StrEnum):
-    ALREADY_PARSED = "already_parsed"
-    NO_CAPTION = "no_caption"
-    NO_INGREDIENTS = "no_ingredients"
+_SKIP_MESSAGES = {
+    SkipReason.ALREADY_PARSED: "hat bereits Zutaten/Schritte, übersprungen",
+    SkipReason.NO_CAPTION: "keine Beschreibung vorhanden",
+    SkipReason.NO_INGREDIENTS: "keine Zutaten erkannt, nicht verändert",
+}
 
 
 @dataclass
@@ -146,42 +150,25 @@ class RecipeProcessor:
         opts = self.options
         if isinstance(recipe, str) or "recipeIngredient" not in recipe:
             recipe = self.client.get_recipe(slug)
-        if not force and not needs_parsing(recipe):
-            if opts.verbose:
-                print(f"= {slug}: hat bereits Zutaten/Schritte, übersprungen")
-            return RecipeResult(slug, Status.SKIPPED, SkipReason.ALREADY_PARSED)
+        result = rebuild_recipe(recipe, translation=self.translation, resolver=self._get_resolver,
+                                force=force, keep_name=opts.keep_name, caption_note=opts.caption_note)
+        if isinstance(result, SkipReason):
+            message = _SKIP_MESSAGES[result]
+            if result is not SkipReason.ALREADY_PARSED:
+                print(f"! {slug}: {message}")
+            elif opts.verbose:
+                print(f"= {slug}: {message}")
+            return RecipeResult(slug, Status.SKIPPED, result)
 
-        caption = extract_caption(recipe.get("description"), recipe.get("name"))
-        # When re-parsing (--force) the description was already replaced; use the stored original
-        for note in recipe.get("notes") or []:
-            if note.get("title") == "Original-Caption" and note.get("text"):
-                caption = note["text"]
-        if not caption:
-            print(f"! {slug}: keine Beschreibung vorhanden")
-            return RecipeResult(slug, Status.SKIPPED, SkipReason.NO_CAPTION)
-
-        parsed = parse_caption(caption)
-        if not parsed.ok:
-            print(f"! {slug}: keine Zutaten erkannt, nicht verändert")
-            return RecipeResult(slug, Status.SKIPPED, SkipReason.NO_INGREDIENTS)
-
-        new_name = None if opts.keep_name else better_name(recipe.get("name"), caption)
-        view = self.translation.for_recipe(caption)
-        new_name = view.apply(parsed, new_name)
+        payload, parsed, view = result.payload, result.parsed, result.view
         translated_info = (f", übersetzt (en→de, {view.chars_sent} Zeichen an MyMemory)"
                            if view.translates_text else "")
-        # don't duplicate the Original-Caption note on --force
-        recipe_for_patch = dict(recipe)
-        recipe_for_patch["notes"] = [n for n in recipe.get("notes") or [] if n.get("title") != "Original-Caption"]
-        payload = build_patch(recipe_for_patch, parsed, caption, new_name,
-                              keep_caption=opts.caption_note, resolver=self._get_resolver(), view=view)
-
         print(f"{'~' if opts.dry_run else '✓'} {slug}: {len(payload['recipeIngredient'])} Zutaten, "
               f"{len(parsed.steps)} Schritte{translated_info}")
         for orig, german in view.matches:
             print(f"  übersetzt: {orig} → {german}")
         if opts.dry_run or opts.verbose:
-            print("  " + format_parsed(parsed, new_name, payload["recipeIngredient"]).replace("\n", "\n  "))
+            print("  " + format_parsed(parsed, result.name, payload["recipeIngredient"]).replace("\n", "\n  "))
         if not opts.dry_run:
             self.client.patch_recipe(slug, payload)
         return RecipeResult(slug, Status.UPDATED, ingredients=len(payload["recipeIngredient"]),

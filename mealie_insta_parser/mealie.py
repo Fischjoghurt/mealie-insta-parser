@@ -1,4 +1,4 @@
-"""Minimal Mealie REST client (stdlib only)."""
+"""Minimal Mealie REST client (stdlib only). HTTP only; recipe rules live in `rebuild.py`."""
 
 from __future__ import annotations
 
@@ -6,17 +6,9 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import Any, Iterator
 
-from .caption import ParsedRecipe
-from .ingredients import Resolver, parse_ingredient, split_combined
-
-if TYPE_CHECKING:
-    from .translate import RecipeTranslation
-
-PLACEHOLDER_INGREDIENTS = {"could not detect ingredients", ""}
-PLACEHOLDER_STEPS = {"could not detect instructions", ""}
+from .ingredients import Resolver
 
 
 class MealieError(RuntimeError):
@@ -94,86 +86,3 @@ class MealieClient:
                 create_food=lambda n: {"id": None, "name": n},
             )
         return Resolver(self.list_units(), self.list_foods(), self.create_unit, self.create_food)
-
-
-# --------------------------------------------------------------------------
-# Recipe helpers
-# --------------------------------------------------------------------------
-
-
-def is_instagram(recipe: dict) -> bool:
-    url = (recipe.get("orgURL") or recipe.get("org_url") or "").lower()
-    return "instagram.com" in url
-
-
-def _ingredient_text(ing: dict) -> str:
-    return (ing.get("note") or ing.get("display") or ing.get("originalText") or "").strip().lower()
-
-
-def needs_parsing(recipe: dict) -> bool:
-    """True if Mealie only stored placeholders (or nothing) for ingredients and steps."""
-    ings = recipe.get("recipeIngredient") or []
-    steps = recipe.get("recipeInstructions") or []
-    ing_empty = all(_ingredient_text(i) in PLACEHOLDER_INGREDIENTS for i in ings)
-    steps_empty = all((s.get("text") or "").strip().lower() in PLACEHOLDER_STEPS for s in steps)
-    return ing_empty and steps_empty
-
-
-def _ref(obj: dict | None) -> dict | None:
-    """Only send what Mealie needs to link an existing unit/food."""
-    if not obj:
-        return None
-    return {k: obj[k] for k in ("id", "name", "pluralName", "abbreviation") if k in obj}
-
-
-def build_ingredients(parsed: ParsedRecipe, resolver: Resolver | None,
-                      view: RecipeTranslation | None = None) -> list[dict]:
-    """Mealie ingredients for `parsed`; `view` is the recipe's translation view, passed on to the Resolver."""
-    out = []
-    for ing in parsed.ingredients:
-        title = ing.title
-        for line in split_combined(ing.text) if resolver else [ing.text]:
-            item = {"referenceId": str(uuid.uuid4()), "title": title, "originalText": ing.text}
-            title = None
-            if resolver:
-                resolved = resolver.resolve(parse_ingredient(line), view)
-                item.update(resolved, unit=_ref(resolved["unit"]), food=_ref(resolved["food"]), originalText=ing.text)
-            else:
-                item.update(note=line, quantity=0, unit=None, food=None)
-            out.append(item)
-    return out
-
-
-def build_patch(recipe: dict, parsed: ParsedRecipe, original_caption: str,
-                new_name: str | None = None, keep_caption: bool = True,
-                resolver: Resolver | None = None, view: RecipeTranslation | None = None) -> dict:
-    """Build the PATCH payload for Mealie from a parsed caption."""
-    ingredients = build_ingredients(parsed, resolver, view)
-
-    steps = [
-        {"id": str(uuid.uuid4()), "title": st.title or "", "summary": "", "text": st.text, "ingredientReferences": []}
-        for st in parsed.steps
-    ]
-
-    notes = list(recipe.get("notes") or [])
-    for title, text in parsed.notes:
-        notes.append({"title": title, "text": text})
-    if keep_caption and original_caption:
-        notes.append({"title": "Original-Caption", "text": original_caption})
-
-    payload: dict[str, Any] = {
-        "recipeIngredient": ingredients,
-        "recipeInstructions": steps,
-        "notes": notes,
-        "description": parsed.description,
-    }
-    if new_name:
-        payload["name"] = new_name
-    if parsed.servings and not recipe.get("recipeServings"):
-        payload["recipeServings"] = parsed.servings
-    if parsed.yield_text and not recipe.get("recipeYield"):
-        payload["recipeYield"] = parsed.yield_text
-    for key, val in (("prepTime", parsed.prep_time), ("performTime", parsed.perform_time), ("totalTime", parsed.total_time)):
-        if val and not recipe.get(key):
-            payload[key] = val
-    return payload
