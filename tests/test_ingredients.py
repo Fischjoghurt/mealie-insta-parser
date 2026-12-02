@@ -67,6 +67,9 @@ class TestParseIngredient(unittest.TestCase):
         self.assertEqual(split_combined("Salz und Pfeffer"), ["Salz", "Pfeffer"])
         self.assertEqual(split_combined("Salt & pepper to taste"), ["Salt to taste", "pepper to taste"])
         self.assertEqual(split_combined("1 EL Salz und Pfeffer"), ["1 EL Salz und Pfeffer"])
+        self.assertEqual(split_combined("Salz und schwarzer Pfeffer"), ["Salz", "schwarzer Pfeffer"])
+        self.assertEqual(split_combined("Salz und Pfeffer nach Geschmack"),
+                         ["Salz nach Geschmack", "Pfeffer nach Geschmack"])
 
 
 class TestResolver(unittest.TestCase):
@@ -102,6 +105,12 @@ class TestResolver(unittest.TestCase):
         got, created = resolve("400 g Sojaskyr")
         self.assertEqual(got, (400, "Gramm", "Sojaskyr", ""))
         self.assertEqual(created, ["Sojaskyr"])
+
+    def test_amount_phrase_after_food_goes_to_note(self):
+        got, _ = resolve("350–400 g Austernpilze in 2 großen, möglichst flachen Clustern")
+        self.assertEqual(got, (350, "Gramm", "Austernpilze", "350–400, in 2 großen, möglichst flachen Clustern"))
+        got, _ = resolve("Ca. 300 ml Wasser, nach Bedarf")
+        self.assertEqual(got, (300, "Milliliter", "Wasser", "nach Bedarf"))
 
     def test_parenthesised_prefix_becomes_note(self):
         # "(Mandel-)Kochcreme" = Mandelkochcreme or plain Kochcreme: base food, prefix in the note

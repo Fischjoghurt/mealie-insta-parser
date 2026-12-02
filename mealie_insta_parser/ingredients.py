@@ -182,6 +182,15 @@ def parse_ingredient(text: str) -> ParsedIngredient:
         p.note_parts.append(s[cm.end():].strip())
         s = s[: cm.start()].strip()
 
+    # counted phrase after the food: "Austernpilze in 2 großen, möglichst flachen Clustern"
+    pm = re.search(r"(?<=\S)\s+((?:in|zu|je)\s+\d.*)$", s)
+    if pm:
+        if cm:  # one note: "in 2 großen, möglichst flachen Clustern"
+            p.note_parts[-1] = f"{pm.group(1)}, {p.note_parts[-1]}"
+        else:
+            p.note_parts.append(pm.group(1))
+        s = s[: pm.start()].strip()
+
     # trailing note phrases
     low = s.lower()
     for phrase in NOTE_PHRASES:
@@ -245,11 +254,16 @@ def split_combined(text: str) -> list[str]:
     """'Salz und Pfeffer' / 'Salt & pepper to taste' -> two ingredients (only without quantity)."""
     if re.match(r"^\s*[\d½⅓⅔¼¾]", text):
         return [text]
-    m = re.match(r"^\s*([A-Za-zÄÖÜäöüß-]+)\s+(?:und|and|&|\+)\s+([A-Za-zÄÖÜäöüß-]+)(.*)$", text)
+    m = re.match(r"^\s*([A-Za-zÄÖÜäöüß-]+)\s+(?:und|and|&|\+)\s+([A-Za-zÄÖÜäöüß-].*?)\s*$", text)
     if not m:
         return [text]
-    tail = m.group(3)
-    return [f"{m.group(1)}{tail}", f"{m.group(2)}{tail}"]
+    first, second = m.group(1), m.group(2)
+    # only a trailing note phrase is shared: "Salt & pepper to taste"; "Salz und schwarzer Pfeffer" is not
+    low = second.lower()
+    for phrase in NOTE_PHRASES:
+        if low.endswith(" " + phrase):
+            return [f"{first} {second[len(second) - len(phrase):]}", second]
+    return [first, second]
 
 
 # --------------------------------------------------------------------------
