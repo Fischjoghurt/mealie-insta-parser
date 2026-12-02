@@ -2,7 +2,9 @@
 
 `rebuild_recipe()` decides whether a recipe is processed and builds the PATCH payload. All rules
 about the Original-Caption note live here: the note wins over the description (the description was
-already replaced on the first run), old notes are dropped and exactly one new one is appended.
+already replaced on the first run). With `caption_note`, all old Original-Caption notes are dropped
+and exactly one new one is appended; without it, no new note is created: the note the caption came
+from (the last non-empty one) stays at its position and all other Original-Caption notes are dropped.
 Servings, yield and times are only filled when the recipe has none. The only side effect is the
 creation of units/foods through the Resolver the caller passes in.
 """
@@ -58,13 +60,22 @@ def needs_parsing(recipe: dict) -> bool:
     return ing_empty and steps_empty
 
 
+def _source_note_index(notes: list[dict]) -> int | None:
+    """Index of the Original-Caption note the caption comes from: the last non-empty one."""
+    found = None
+    for i, note in enumerate(notes):
+        if note.get("title") == CAPTION_NOTE_TITLE and note.get("text"):
+            found = i
+    return found
+
+
 def _caption(recipe: dict) -> str:
     """The caption to parse: the last non-empty Original-Caption note, else the description."""
-    caption = extract_caption(recipe.get("description"), recipe.get("name"))
-    for note in recipe.get("notes") or []:
-        if note.get("title") == CAPTION_NOTE_TITLE and note.get("text"):
-            caption = note["text"]
-    return caption
+    notes = recipe.get("notes") or []
+    i = _source_note_index(notes)
+    if i is not None:
+        return notes[i]["text"]
+    return extract_caption(recipe.get("description"), recipe.get("name"))
 
 
 def rebuild_recipe(recipe: dict, *, translation: Translation,
@@ -86,7 +97,7 @@ def rebuild_recipe(recipe: dict, *, translation: Translation,
     name = None if keep_name else better_name(recipe.get("name"), caption)
     view = translation.for_recipe(caption)
     name = view.apply(parsed, name)
-    payload = build_patch(recipe, parsed, caption, name, keep_caption=caption_note,
+    payload = build_patch(recipe, parsed, caption, name, caption_note=caption_note,
                           resolver=resolver(), view=view)
     return Rebuild(payload, parsed, name, view)
 
@@ -117,10 +128,12 @@ def build_ingredients(parsed: ParsedRecipe, resolver: Resolver | None,
 
 
 def build_patch(recipe: dict, parsed: ParsedRecipe, original_caption: str,
-                new_name: str | None = None, keep_caption: bool = True,
+                new_name: str | None = None, caption_note: bool = True,
                 resolver: Resolver | None = None, view: RecipeTranslation | None = None) -> dict:
-    """Build the PATCH payload for Mealie from a parsed caption. Existing Original-Caption notes
-    are dropped (so re-parsing doesn't duplicate them); with `keep_caption` one new one is appended."""
+    """Build the PATCH payload for Mealie from a parsed caption. With `caption_note`, existing
+    Original-Caption notes are dropped (so re-parsing doesn't duplicate them) and one new one is
+    appended. Without it, the note the caption came from (the last non-empty one) stays in place,
+    so the caption is never lost; all other Original-Caption notes are dropped."""
     ingredients = build_ingredients(parsed, resolver, view)
 
     steps = [
@@ -128,10 +141,12 @@ def build_patch(recipe: dict, parsed: ParsedRecipe, original_caption: str,
         for st in parsed.steps
     ]
 
-    notes = [n for n in recipe.get("notes") or [] if n.get("title") != CAPTION_NOTE_TITLE]
+    old_notes = recipe.get("notes") or []
+    source = None if caption_note else _source_note_index(old_notes)
+    notes = [n for i, n in enumerate(old_notes) if n.get("title") != CAPTION_NOTE_TITLE or i == source]
     for title, text in parsed.notes:
         notes.append({"title": title, "text": text})
-    if keep_caption and original_caption:
+    if caption_note and original_caption:
         notes.append({"title": CAPTION_NOTE_TITLE, "text": original_caption})
 
     payload: dict[str, Any] = {

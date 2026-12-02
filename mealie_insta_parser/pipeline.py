@@ -27,7 +27,7 @@ class ProcessOptions:
     dry_run: bool = False  # don't write; simulate unit/food creation
     verbose: bool = False
     keep_name: bool = False  # don't replace the recipe name
-    caption_note: bool = True  # store the caption as an Original-Caption note
+    caption_note: bool = True  # append a new Original-Caption note with the caption
     create: bool = True  # create missing units/foods in Mealie
     translate: bool = True  # use LibreTranslate/MyMemory when configured in the env
     structure: bool = True  # split ingredients into quantity/unit/food

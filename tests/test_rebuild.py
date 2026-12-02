@@ -11,6 +11,7 @@ from mealie_insta_parser.rebuild import (
 from mealie_insta_parser.translate import Translation
 
 CAPTION = "Cremige Pasta\nZutaten:\n200 g Nudeln\n1 Ei\nZubereitung:\nAlles kochen.\nfür 2 Personen"
+TIP_CAPTION = "Cremige Pasta\nZutaten:\n200 g Nudeln\n1 Ei\nZubereitung:\nAlles kochen.\nTipp: Mit Salz abschmecken."
 OTHER_CAPTION = "Suppe\nZutaten:\n1 Kürbis\n500 ml Brühe\nZubereitung:\nPürieren."
 
 PLACEHOLDERS = {
@@ -95,6 +96,45 @@ class TestCaptionNote(RebuildCase):
     def test_no_caption_note(self):
         result = self.rebuild(recipe(), caption_note=False)
         self.assertEqual(caption_notes(result.payload), [])
+
+    def test_no_caption_note_forced_without_note_creates_none(self):
+        result = self.rebuild(recipe(), force=True, caption_note=False)
+        self.assertEqual(caption_notes(result.payload), [])
+
+    def test_caption_note_reparse_replaces_old_notes_with_one_new(self):
+        notes = [{"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION},
+                 {"title": "Eigene", "text": "Mit Parmesan"},
+                 {"title": CAPTION_NOTE_TITLE, "text": ""}]
+        result = self.rebuild(parsed(notes), force=True, caption_note=True)
+        self.assertEqual(result.payload["notes"], [
+            {"title": "Eigene", "text": "Mit Parmesan"},
+            {"title": "Tipp", "text": "Mit Salz abschmecken."},
+            {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION},
+        ])
+
+    def test_no_caption_note_reparse_keeps_source_note_in_place(self):
+        notes = [{"title": "Tipp", "text": "Heiß servieren"},
+                 {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION},
+                 {"title": "Eigene", "text": "Mit Parmesan"}]
+        result = self.rebuild(parsed(notes), force=True, caption_note=False)
+        self.assertEqual(result.payload["notes"], [
+            {"title": "Tipp", "text": "Heiß servieren"},
+            {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION},
+            {"title": "Eigene", "text": "Mit Parmesan"},
+            {"title": "Tipp", "text": "Mit Salz abschmecken."},
+        ])
+
+    def test_no_caption_note_reparse_keeps_only_last_non_empty_note(self):
+        notes = [{"title": CAPTION_NOTE_TITLE, "text": ""},
+                 {"title": CAPTION_NOTE_TITLE, "text": OTHER_CAPTION},
+                 {"title": "Eigene", "text": "Mit Parmesan"},
+                 {"title": CAPTION_NOTE_TITLE, "text": CAPTION},
+                 {"title": CAPTION_NOTE_TITLE, "text": ""}]
+        result = self.rebuild(parsed(notes), force=True, caption_note=False)
+        self.assertEqual(result.payload["notes"], [
+            {"title": "Eigene", "text": "Mit Parmesan"},
+            {"title": CAPTION_NOTE_TITLE, "text": CAPTION},
+        ])
 
     def test_input_not_mutated(self):
         r = parsed([{"title": CAPTION_NOTE_TITLE, "text": CAPTION}])
