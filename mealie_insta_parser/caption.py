@@ -115,7 +115,7 @@ STEP_VERBS = [
 ]
 PROMO_PATTERNS = [
     r"\bfolg[te]?\b", r"\bfollow", r"link in (der |meiner )?bio", r"\bspeicher",
-    r"\bsave (this|the|it)", r"\bteil(e|t)? (das|dieses|es)", r"\bshare\b",
+    r"\bsave (this|it|the (recipe|post|reel|video))\b", r"\bteil(e|t)? (das|dieses|es)", r"\bshare\b",
     r"\bkommentier", r"\bcomment\b", r"\bmarkier", r"\btag (a|your|someone)",
     r"\bwerbung\b", r"\banzeige\b", r"\bad\b", r"\bsponsored\b", r"\bgiveaway\b",
     r"\bgewinnspiel\b", r"\bdm\b", r"\bdirect message\b", r"\bnewsletter\b",
@@ -342,9 +342,9 @@ def _presplit(text: str) -> list[str]:
     text = INVISIBLE_RE.sub("", text)
     text = KEYCAP_RE.sub(r"\1. ", text)
     text = text.replace("🔟", "10. ")
-    text = text.replace("\r", "")
     lines: list[str] = []
-    for raw in text.split("\n"):
+    # splitlines() also breaks on \r, U+2028/U+2029 etc., which Instagram uses between list items
+    for raw in text.splitlines():
         # Inline headers in a long line: "… Zutaten: 200 g Mehl … Zubereitung: Ofen …"
         parts = re.split(
             r"(?i)(?<=\S)\s+(?=(?:" + "|".join(re.escape(h) for h in INGREDIENT_HEADERS + STEP_HEADERS + NOTE_HEADERS) + r")\s*(?:\([^)]*\))?\s*:)",
@@ -366,9 +366,27 @@ def _presplit(text: str) -> list[str]:
     return out
 
 
+# Trailing usage notes on an ingredient without amount: "Salz, nach Geschmack", "Neutral oil, for frying"
+_DESCRIPTOR_RE = re.compile(
+    r"^(?:to taste|as needed|optional|for (?:\w+ing|serving|garnish)|to (?:serve|garnish)"
+    r"|nach (?:geschmack|belieben|bedarf)|(?:zum|zur) \w+|optional)$",
+    re.IGNORECASE,
+)
+
+
+def _strip_descriptor(text: str) -> str:
+    """'Neutral oil, for frying' -> 'Neutral oil' (only for a known usage note after the last comma)."""
+    head, sep, tail = text.rpartition(",")
+    return head.strip() if sep and head.strip() and _DESCRIPTOR_RE.match(tail.strip()) else text
+
+
 def _split_inline_ingredients(text: str) -> list[str]:
     """'200 g Mehl, 2 Eier, 1 Prise Salz' -> three ingredients."""
     parts = [p.strip() for p in re.split(r"\s*[,;]\s*|\s+(?:und|and|&)\s+(?=\d)", text) if p.strip()]
+    # "Salt, to taste": the usage note sticks to the item before it
+    for i in range(len(parts) - 1, 0, -1):
+        if _DESCRIPTOR_RE.match(parts[i]):
+            parts[i - 1 : i + 1] = [f"{parts[i - 1]}, {parts[i]}"]
     if len(parts) < 2:
         return _split_run_on(text)
     def led(p: str) -> bool:
@@ -534,9 +552,10 @@ def parse_caption(caption: str) -> ParsedRecipe:
             if sub:
                 ing_title = sub
                 continue
-            score = ingredient_score(strip_decoration(line))
             plain = strip_decoration(line)
-            if score >= 2 or (score >= 1 and _word_count(plain) <= 4 and not plain.endswith(".")):
+            head = _strip_descriptor(plain)
+            score = ingredient_score(head)
+            if score >= 2 or (score >= 1 and _word_count(head) <= 4 and not head.endswith(".")):
                 add_ing(line)
                 continue
             if "," in plain and score >= 0 and len(_split_inline_ingredients(plain)) > 2:
