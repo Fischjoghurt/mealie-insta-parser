@@ -24,7 +24,7 @@ USER 1000:1000
 EXPOSE 8080
 
 HEALTHCHECK --interval=60s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/status', timeout=4).status == 200 else 1)"]
+    CMD ["python", "-c", "import os,urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:%s/status' % (os.environ.get('PORT') or '8080'), timeout=4).status == 200 else 1)"]
 
 ENTRYPOINT ["mealie-insta-parser"]
 CMD ["serve"]

@@ -34,8 +34,8 @@ class TestBulkImport(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def start_server(self, bulk_delay):
-        processor = RecipeProcessor(MealieClient(self.mealie.url, "t"), argparse.Namespace(**RUN_FLAGS))
+    def start_server(self, bulk_delay, **flags):
+        processor = RecipeProcessor(MealieClient(self.mealie.url, "t"), argparse.Namespace(**{**RUN_FLAGS, **flags}))
         server = ParserServer(processor, host="127.0.0.1", port=0, bulk_delay=bulk_delay)
         server.start()
         self.addCleanup(server.stop)
@@ -54,6 +54,14 @@ class TestBulkImport(unittest.TestCase):
         self.assertEqual(sorted(slug for slug, _ in patches), ["reel-pasta", "reel-two"])
         # A marker job queued after the pass proves the pass is finished: no further patches
         self.assertEqual(self.post_event(server, "recipe_created", recipe_slug="reel-done"), 202)
+        server.stop()
+        self.assertEqual(sorted(slug for slug, _ in self.mealie.patches), ["reel-pasta", "reel-two"])
+
+    def test_bulk_pass_ignores_serve_force_flag(self):
+        # Like `run` without --force: already parsed recipes stay untouched even under `serve --force`
+        server = self.start_server(bulk_delay=0, force=True)
+        self.assertEqual(self.post_event(server, "recipe_created", report_id="r-1"), 202)
+        self.mealie.wait_for_patches(2)
         server.stop()
         self.assertEqual(sorted(slug for slug, _ in self.mealie.patches), ["reel-pasta", "reel-two"])
 

@@ -78,6 +78,7 @@ class FakeMealie:
         self._units: list[dict] = [copy.deepcopy(u) for u in units]
         self._foods: list[dict] = [copy.deepcopy(f) for f in foods]
         self._failing: dict[str, int] = {}
+        self._slow: dict[str, float] = {}
         self._patches: list[tuple[str, dict]] = []
         self._posts: list[tuple[str, dict]] = []
         self._requests: list[tuple[str, str]] = []
@@ -113,6 +114,16 @@ class FakeMealie:
         """Every request on /api/recipes/<slug> answers with this status."""
         with self._lock:
             self._failing[slug] = status
+
+    def slow(self, slug: str, seconds: float) -> None:
+        """Every request on /api/recipes/<slug> is answered only after `seconds`."""
+        with self._lock:
+            self._slow[slug] = seconds
+
+    def replace_foods(self, foods) -> None:
+        """Swap the whole food list, e.g. to simulate foods renamed/deleted in Mealie."""
+        with self._lock:
+            self._foods[:] = [copy.deepcopy(f) for f in foods]
 
     def heal(self, slug: str) -> None:
         with self._lock:
@@ -153,8 +164,12 @@ class FakeMealie:
 
     # -- request handling (called from server threads) -----------------------
     def _handle(self, method: str, path: str, query: dict, body) -> tuple[int, object]:
+        parts = path.strip("/").split("/")
         with self._lock:
             self._requests.append((method, path))
+            delay = self._slow.get(urllib.parse.unquote(parts[-1]), 0) if parts[:2] == ["api", "recipes"] else 0
+        time.sleep(delay)  # outside the lock, so other requests are not blocked
+        with self._lock:
             parts = path.strip("/").split("/")
             if parts[:2] == ["api", "recipes"] and len(parts) == 3:
                 return self._recipe_endpoint(method, urllib.parse.unquote(parts[2]), body)

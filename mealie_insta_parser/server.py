@@ -20,7 +20,6 @@ import json
 import queue
 import sys
 import threading
-import time
 import traceback
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,11 +32,17 @@ from .pipeline import FAILED, SKIPPED, UPDATED, RecipeProcessor
 RECIPE = "recipe"  # one recipe by slug; force=False only parses placeholder recipes
 ALL = "all"  # every unparsed Instagram recipe (like `run`), after the bulk delay
 
+MAX_BODY = 1024 * 1024  # bytes; Mealie payloads are a few KiB
 DEFAULT_BULK_DELAY = 10.0  # seconds; gives Mealie time to import a bulk batch in the background
 
 
 def log(message: str) -> None:
     print(message, flush=True)
+
+
+def log_error(message: str) -> None:
+    """Failures go to stderr, like the "✗" lines RecipeProcessor prints in `run`."""
+    print(message, file=sys.stderr, flush=True)
 
 
 class BadRequest(ValueError):
@@ -57,75 +62,106 @@ class Worker:
 
     def __init__(self, processor: RecipeProcessor, bulk_delay: float = DEFAULT_BULK_DELAY) -> None:
         self.processor = processor
+        self.client = processor.client
         self.bulk_delay = bulk_delay
         self.jobs: queue.Queue[Job | None] = queue.Queue()
         self._handlers: dict[str, Callable[[Job], None]] = {RECIPE: self._run_recipe, ALL: self._run_all}
         self._thread: threading.Thread | None = None
+        self._stopping = threading.Event()
+        self._lock = threading.Lock()  # makes "check _stopping, then put" atomic against stop()
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, name="insta-parser-worker", daemon=True)
         self._thread.start()
 
+    def begin_stop(self) -> None:
+        """Refuse new jobs and cut short the bulk delay / bulk pass; returns immediately."""
+        with self._lock:
+            if not self._stopping.is_set():
+                self._stopping.set()
+                self.jobs.put(None)  # wakes an idle worker
+
     def stop(self) -> None:
-        """Let the queued jobs finish, then end the thread."""
+        """Finish the current job only, drop (and log) the queued ones, save caches, end the thread.
+        Fits docker stop's grace period: nothing waits for the queue or the bulk delay."""
+        self.begin_stop()
         if self._thread:
-            self.jobs.put(None)
             self._thread.join()
             self._thread = None
 
-    def enqueue(self, job: Job) -> None:
-        self.jobs.put(job)
+    def enqueue(self, job: Job) -> bool:
+        """Queue a job; False (and a log line) if the worker is shutting down."""
+        with self._lock:
+            if not self._stopping.is_set():
+                self.jobs.put(job)
+                return True
+        _log_dropped(job)
+        return False
 
     def _loop(self) -> None:
-        while True:
+        while not self._stopping.is_set():
             job = self.jobs.get()
-            if job is None:
-                return
+            if job is None or self._stopping.is_set():
+                if job is not None:
+                    _log_dropped(job)
+                break
             try:
+                self.processor.reset_resolver()  # pick up units/foods changed in Mealie meanwhile
                 self._handlers[job.kind](job)
             except Exception as e:  # one broken job must not stop the service
-                log(f"✗ Auftrag {job.kind} {job.slug or ''} fehlgeschlagen: {e!r}")
-                traceback.print_exc(file=sys.stdout)
+                log_error(f"✗ {job.slug or 'Durchlauf'}: Auftrag fehlgeschlagen: {e!r}")
+                traceback.print_exc(file=sys.stderr)
             finally:
-                try:
-                    self.processor.save_caches()
-                except Exception as e:
-                    log(f"! Übersetzungs-Cache konnte nicht gespeichert werden: {e!r}")
-                sys.stdout.flush()
+                self._save_caches()
+        while True:  # shutting down: whatever is still queued is not run
+            try:
+                job = self.jobs.get_nowait()
+            except queue.Empty:
+                break
+            if job is not None:
+                _log_dropped(job)
+        self._save_caches()
+
+    def _save_caches(self) -> None:
+        try:
+            self.processor.save_caches()
+        except Exception as e:
+            log_error(f"! Übersetzungs-Cache konnte nicht gespeichert werden: {e!r}")
+        sys.stdout.flush()  # RecipeProcessor prints without flushing
 
     def _run_recipe(self, job: Job) -> None:
         slug = job.slug
         try:
-            recipe = self.processor.client.get_recipe(slug)
+            recipe = self.client.get_recipe(slug)
         except MealieError as e:
-            log(f"✗ {slug}: Rezept konnte nicht geladen werden: {e}")
+            log_error(f"✗ {slug}: Rezept konnte nicht geladen werden: {e}")
             return
         if not is_instagram(recipe):
             log(f"= {slug}: kein Instagram-Rezept, übersprungen")
             return
         result = self.processor.process(recipe, force=job.force)
-        if result.status == UPDATED:
-            log(f"Auftrag {slug}: aktualisiert ({result.ingredients} Zutaten, {result.steps} Schritte"
-                f"{', übersetzt' if result.translated else ''})")
-        elif result.status == SKIPPED:
-            reasons = {"already_parsed": "hat bereits Zutaten/Schritte", "no_caption": "keine Beschreibung",
-                       "no_ingredients": "keine Zutaten erkannt"}
-            log(f"= {slug}: übersprungen ({reasons.get(result.reason, result.reason)})")
-        elif result.status == FAILED:
-            log(f"✗ {slug}: fehlgeschlagen: {result.reason}")
-
+        # The processor already printed the outcome line, except for this silent skip
+        if result.reason == "already_parsed" and not self.processor.args.verbose:
+            log(f"= {slug}: hat bereits Zutaten/Schritte, übersprungen")
 
     def _run_all(self, job: Job) -> None:
-        # Sleeping here (not in the HTTP handler) keeps the response fast and the pass serialized
+        # Waiting here (not in the HTTP handler) keeps the response fast and the pass serialized
         if self.bulk_delay > 0:
             log(f"Durchlauf in {self.bulk_delay:g}s …")
-            time.sleep(self.bulk_delay)
-        counts = {UPDATED: 0, SKIPPED: 0, FAILED: 0}
-        for summary in self.processor.client.iter_recipes():
-            if is_instagram(summary):
-                counts[self.processor.process(summary).status] += 1
+            if self._stopping.wait(self.bulk_delay):
+                _log_dropped(job)
+                return
+        # Like `run` without --force, whatever flags `serve` was started with
+        recipes = (r for r in self.client.iter_recipes() if is_instagram(r))
+        counts = self.processor.process_many(recipes, force=False, stop=self._stopping.is_set)
+        stopped = " (abgebrochen: Dienst wird beendet)" if self._stopping.is_set() else ""
         log(f"Durchlauf ({job.source or 'alle'}): {counts[UPDATED]} aktualisiert, "
-            f"{counts[SKIPPED]} übersprungen, {counts[FAILED]} fehlgeschlagen")
+            f"{counts[SKIPPED]} übersprungen, {counts[FAILED]} fehlgeschlagen{stopped}")
+
+
+def _log_dropped(job: Job) -> None:
+    what = f"Rezept {job.slug}" if job.kind == RECIPE else "Durchlauf"
+    log(f"Auftrag verworfen ({what}, {job.source or job.kind}): Dienst wird beendet")
 
 
 # --------------------------------------------------------------------------
@@ -145,7 +181,7 @@ def webhook_jobs(body: dict) -> list[Job]:
         try:
             document = json.loads(document)
         except json.JSONDecodeError as e:
-            raise BadRequest(f"document_data ist kein gültiges JSON: {e}") from e
+            raise BadRequest("document_data ist kein gültiges JSON") from e
     if not isinstance(document, dict):
         raise BadRequest("document_data ist kein JSON-Objekt")
     slug = document.get("recipe_slug")
@@ -187,7 +223,8 @@ class ParserServer:
         return self
 
     def stop(self) -> None:
-        """Stop accepting requests, finish queued jobs, release the socket."""
+        """Stop accepting requests, finish the current job (queued ones are dropped), release the socket."""
+        self.worker.begin_stop()  # requests still in flight get a 503 instead of a lost 202
         if self._thread:
             self._httpd.shutdown()
             self._thread.join()
@@ -207,8 +244,8 @@ class ParserServer:
         finally:
             self.stop()
 
-    def enqueue(self, job: Job) -> None:
-        self.worker.enqueue(job)
+    def enqueue(self, job: Job) -> bool:
+        return self.worker.enqueue(job)
 
     def __enter__(self) -> "ParserServer":
         return self.start()
@@ -227,33 +264,44 @@ def _handler_for(server: ParserServer):
             self.end_headers()
             self.wfile.write(out)
 
+        def _reject(self, status: int, detail: str) -> None:
+            log(f"{self.command} {self.path.split('?')[0]}: {detail} ({status})")
+            self.close_connection = True  # the body may be unread
+            self._reply(status, {"detail": detail})
+
         def do_GET(self) -> None:
             if self.path.split("?")[0] == "/status":
                 self._reply(200, {"status": "ok"})
             else:
-                log(f"GET {self.path}: unbekannter Pfad")
-                self._reply(404, {"detail": "Not Found"})
+                self._reject(404, "Nicht gefunden")
 
         def do_POST(self) -> None:
-            path = self.path.split("?")[0]
-            route = server.routes.get(path)
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length else b""
+            route = server.routes.get(self.path.split("?")[0])
             if route is None:
-                log(f"POST {path}: unbekannter Pfad")
-                self._reply(404, {"detail": "Not Found"})
-                return
+                return self._reject(404, "Nicht gefunden")
+            header = self.headers.get("Content-Length")
+            if header is None:
+                return self._reject(411, "Content-Length fehlt")
             try:
-                body = json.loads(raw)
+                length = int(header)
+                if length < 0:
+                    raise ValueError
+            except ValueError:
+                return self._reject(400, "Content-Length ist ungültig")
+            if length > MAX_BODY:
+                return self._reject(413, "Anfrage zu groß")
+            try:
+                try:
+                    body = json.loads(self.rfile.read(length))
+                except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                    raise BadRequest("Body ist kein gültiges JSON") from e
                 if not isinstance(body, dict):
                     raise BadRequest("Body ist kein JSON-Objekt")
                 jobs = route(body)
-            except (json.JSONDecodeError, UnicodeDecodeError, BadRequest) as e:
-                log(f"POST {path}: ungültige Anfrage: {e}")
-                self._reply(400, {"detail": str(e)})
-                return
-            for job in jobs:
-                server.enqueue(job)
+            except BadRequest as e:
+                return self._reject(400, str(e))
+            if not all([server.enqueue(job) for job in jobs]):  # each refused job is logged
+                return self._reject(503, "Dienst wird beendet")
             self._reply(202, {"queued": len(jobs)})
 
         def log_message(self, *args) -> None:

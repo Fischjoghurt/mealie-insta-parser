@@ -42,19 +42,21 @@ Pipeline: `process()` in `cli.py` selects candidates and hands each one to `Reci
 
 ### Event mode (`serve`, `server.py`)
 
-`serve` is the Docker mode; Mealie triggers it, there is no polling and no catch-up on start (see `docs/adr/0001-event-getrieben-statt-polling.md`). HTTP handlers only turn the payload into `Job`s and answer 202; one `Worker` thread runs jobs in order through a single long-lived `RecipeProcessor`, logs any exception and keeps going, saving caches after each job. Results go only to stdout logs (German).
+`serve` is the Docker mode; Mealie triggers it, there is no polling and no catch-up on start (see `docs/adr/0001-event-getrieben-statt-polling.md`). HTTP handlers only turn the payload into `Job`s and answer 202; one `Worker` thread runs jobs in order through a single long-lived `RecipeProcessor` (Resolver rebuilt per job, so unit/food changes in Mealie are seen), logs any exception and keeps going, saving caches after each job. Results go only to the logs (German), one line per job outcome; failures to stderr like in `run`. Requests: unknown path → 404 before the body is read, missing/invalid `Content-Length` → 411/400, body over 1 MiB → 413. Port: `--port`, else env `PORT`, else 8080.
 
-- `POST /webhook` (notifier, Apprise `json://`): only `recipe_created` is acted on; every other event is ignored, as a loop guard against the `recipe_updated` our own PATCH triggers. With `document_data.recipe_slug` → one recipe, unforced. Without a slug (bulk import) → an `ALL` job that sleeps `--bulk-delay` seconds, then processes all unparsed Instagram recipes.
+Shutdown (`docker stop`: SIGTERM, 10 s grace): stop accepting, finish only the current job (the bulk delay and a running bulk pass are cut short), log and drop queued jobs, save caches. Jobs arriving after shutdown began are dropped with a log line and answered 503. A second SIGTERM is ignored.
+
+- `POST /webhook` (notifier, Apprise `json://`): only `recipe_created` is acted on; every other event is ignored, as a loop guard against the `recipe_updated` our own PATCH triggers. With `document_data.recipe_slug` → one recipe, unforced. Without a slug (bulk import) → an `ALL` job that waits `--bulk-delay` seconds, then processes all unparsed Instagram recipes (always unforced, even under `serve --force`).
 - `POST /reparse` (recipe action, type POST): `content.slug` → one recipe, forced (re-parses from the `Original-Caption` note).
 - `GET /status`: Docker healthcheck.
 
 No auth: the service is only reachable inside the Compose network. To add a route, add `path -> fn(body) -> list[Job]` to `ParserServer.routes` (raise `BadRequest` for 400); for a new job kind, register a handler in `Worker._handlers`. Docker files: `Dockerfile` (`ENTRYPOINT mealie-insta-parser`, `CMD serve`, cache in volume `/cache`), `docker-compose.example.yml`, `.env.example`; operator setup is in README, section „Docker“.
 
-`MealieClient` is a thin `urllib` wrapper. `Resolver` is built lazily once per run, and `note_translate` is reset per recipe because it depends on that recipe's language.
+`MealieClient` is a thin `urllib` wrapper. `Resolver` is built lazily once per run (per job in `serve`, via `RecipeProcessor.reset_resolver()`), and `note_translate` is reset per recipe because it depends on that recipe's language.
 
 ## Tests
 
-Tests use `unittest` only. Translator tests (`test_translate.py`, `test_mymemory.py`) start a local `http.server` fake of LibreTranslate/MyMemory on port 0, with temp cache files. `tests/fake_mealie.py` provides `FakeMealie`, a threaded fake of the Mealie REST API (recipes, units, foods; records PATCH/POST; `fail(slug)` forces errors) plus `instagram_recipe()`/`parsed_recipe()` builders; use it for any test that talks to Mealie. No test needs a real Mealie or network access.
+Tests use `unittest` only. Translator tests (`test_translate.py`, `test_mymemory.py`) start a local `http.server` fake of LibreTranslate/MyMemory on port 0, with temp cache files. `tests/fake_mealie.py` provides `FakeMealie`, a threaded fake of the Mealie REST API (recipes, units, foods; records PATCH/POST; `fail(slug)` forces errors, `slow(slug, s)` delays answers, `replace_foods()` swaps the food list) plus `instagram_recipe()`/`parsed_recipe()` builders; use it for any test that talks to Mealie. No test needs a real Mealie or network access.
 
 ## Constraints
 

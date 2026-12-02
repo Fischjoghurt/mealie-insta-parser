@@ -148,7 +148,9 @@ abzufragen, wird er von Mealie angestoßen:
 - `GET /status`: Healthcheck des Containers.
 
 Aufträge laufen nacheinander in einer Warteschlange. Mealie bekommt sofort `202` zurück, das
-Ergebnis steht nur im Log.
+Ergebnis steht nur im Log. Der Port ist `--port`, sonst die Umgebungsvariable `PORT`, sonst 8080.
+Beim Stoppen (`docker stop`) wird nur der laufende Auftrag zu Ende gebracht; noch wartende Aufträge
+werden mit einer Log-Zeile verworfen.
 
 ### Einrichtung
 

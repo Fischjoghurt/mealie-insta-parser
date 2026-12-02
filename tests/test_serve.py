@@ -1,6 +1,7 @@
 """HTTP-level tests for `serve`: HTTP in, requests to a fake Mealie out."""
 
 import argparse
+import http.client
 import io
 import json
 import os
@@ -46,9 +47,11 @@ class TestServe(unittest.TestCase):
         self.mealie.start()
         self.addCleanup(self.mealie.stop)
         self.log = io.StringIO()
-        patcher = mock.patch("sys.stdout", self.log)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.errors = io.StringIO()
+        for name, stream in (("sys.stdout", self.log), ("sys.stderr", self.errors)):
+            patcher = mock.patch(name, stream)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         processor = RecipeProcessor(MealieClient(self.mealie.url, "t"), argparse.Namespace(**RUN_FLAGS))
         self.server = ParserServer(processor, host="127.0.0.1", port=0)
         self.server.start()
@@ -68,6 +71,19 @@ class TestServe(unittest.TestCase):
             e.read()
             e.close()
             return e.code
+
+    def raw_post(self, path, headers, body=b""):
+        """POST with hand-made headers (urllib always sets a correct Content-Length)."""
+        conn = http.client.HTTPConnection("127.0.0.1", int(self.server.url.rsplit(":", 1)[1]), timeout=5)
+        try:
+            conn.putrequest("POST", path, skip_accept_encoding=True)
+            for name, value in headers.items():
+                conn.putheader(name, value)
+            conn.endheaders(body)
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read())
+        finally:
+            conn.close()
 
     def post_event(self, event_type, **document):
         return self.request("POST", "/webhook", webhook_body(event_type, **document))
@@ -125,6 +141,42 @@ class TestServe(unittest.TestCase):
         self.assertEqual(self.post_event("recipe_created", recipe_slug="reel-broken"), 202)
         self.assert_no_patch_after_marker()
 
+    def test_foods_changed_in_mealie_between_jobs_are_picked_up(self):
+        def zwiebel_id(payload):
+            return next(i["food"]["id"] for i in payload["recipeIngredient"] if (i.get("food") or {}).get("name") == "Zwiebel")
+
+        self.assertEqual(self.post_event("recipe_created", recipe_slug="reel-pasta"), 202)
+        self.assertEqual(zwiebel_id(self.mealie.wait_for_patches(1)[0][1]), "f-zwiebel")
+        # Food deleted and re-created in Mealie while the service keeps running
+        self.mealie.replace_foods([{"id": "f-zwiebel-neu", "name": "Zwiebel"}])
+        self.assertEqual(self.post_event("recipe_created", recipe_slug="reel-two"), 202)
+        self.assertEqual(zwiebel_id(self.mealie.wait_for_patches(2)[1][1]), "f-zwiebel-neu")
+
+    def outcome_lines(self, stream, slug):
+        """Lines about `slug` other than the 'Auftrag eingereiht' acknowledgement."""
+        return [l for l in stream.getvalue().splitlines() if slug in l and "eingereiht" not in l]
+
+    def test_each_job_outcome_is_logged_once(self):
+        self.mealie.add_recipe(instagram_recipe("reel-video", "Schaut euch das Video an! #reel"))
+        for slug in ("reel-video", "reel-done", "reel-pasta"):
+            self.assertEqual(self.post_event("recipe_created", recipe_slug=slug), 202)
+        self.mealie.wait_for_patches(1)
+        self.server.stop()
+        for slug in ("reel-video", "reel-done", "reel-pasta"):
+            self.assertEqual(len(self.outcome_lines(self.log, slug)), 1, self.log.getvalue())
+
+    def test_failures_are_logged_once_to_stderr(self):
+        self.mealie.add_recipe(instagram_recipe("reel-broken", SAMPLE_CAPTION, recipeIngredient=42))
+        self.mealie.fail("reel-pasta", 500)
+        for slug in ("reel-pasta", "reel-broken"):
+            self.assertEqual(self.post_event("recipe_created", recipe_slug=slug), 202)
+        self.assert_no_patch_after_marker()
+        self.server.stop()
+        for slug in ("reel-pasta", "reel-broken"):
+            self.assertEqual(self.outcome_lines(self.log, slug), [])
+            self.assertEqual(len([l for l in self.outcome_lines(self.errors, slug) if l.startswith("✗")]), 1,
+                             self.errors.getvalue())
+
     def test_webhook_answers_202_before_processing(self):
         self.mealie.fail("reel-pasta", 500)  # processing outcome must not leak into the response
         self.assertEqual(self.post_event("recipe_created", recipe_slug="reel-pasta"), 202)
@@ -135,6 +187,28 @@ class TestServe(unittest.TestCase):
     def test_unknown_path_is_404(self):
         self.assertEqual(self.request("GET", "/nope"), 404)
         self.assertEqual(self.request("POST", "/nope", {"event_type": "recipe_created"}), 404)
+
+    def test_unknown_path_is_404_without_reading_the_body(self):
+        # Huge announced body, nothing sent: answered at once, not after a read timeout
+        status, payload = self.raw_post("/nope", {"Content-Length": str(10 * 1024 * 1024)})
+        self.assertEqual((status, payload), (404, {"detail": "Nicht gefunden"}))
+
+    def test_missing_or_invalid_content_length_is_rejected(self):
+        self.assertEqual(self.raw_post("/webhook", {})[0], 411)
+        for value in ("abc", "-5"):
+            status, payload = self.raw_post("/webhook", {"Content-Length": value})
+            self.assertEqual(status, 400, value)
+            self.assertIn("Content-Length", payload["detail"])
+        self.assertEqual(self.mealie.requests, [])
+
+    def test_too_large_body_is_413(self):
+        status, payload = self.raw_post("/webhook", {"Content-Length": str(1024 * 1024 + 1)})
+        self.assertEqual(status, 413)
+        self.assertEqual(payload, {"detail": "Anfrage zu groß"})
+
+    def test_error_details_are_german(self):
+        self.assertEqual(self.raw_post("/webhook", {"Content-Length": "7"}, b"{kaputt"),
+                         (400, {"detail": "Body ist kein gültiges JSON"}))
 
     def test_broken_json_is_400(self):
         self.assertEqual(self.request("POST", "/webhook", raw=b"{kaputt"), 400)

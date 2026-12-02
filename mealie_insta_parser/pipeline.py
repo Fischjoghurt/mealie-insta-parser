@@ -2,7 +2,7 @@
 
 `RecipeProcessor` owns the translators and the (lazily built) Resolver, so they are
 shared across recipes. The Resolver indexes units/foods it creates itself, so it stays
-current across calls. Console output is identical to what `run` always printed.
+current within a run; `serve` calls `reset_resolver()` per job to see changes made in Mealie. Console output is identical to what `run` always printed.
 """
 
 from __future__ import annotations
@@ -111,6 +111,11 @@ class RecipeProcessor:
         self.text_translator = make_text_translator(args, self.libre)
         self._resolver = None
 
+    def reset_resolver(self) -> None:
+        """Forget the unit/food index; the next recipe reloads it from Mealie. Long-lived callers
+        call this per job so units/foods renamed or deleted in Mealie are picked up."""
+        self._resolver = None
+
     def _get_resolver(self):
         if self._resolver is None and not self.args.no_structure:
             self._resolver = self.client.resolver(dry_run=self.args.dry_run, create=not self.args.no_create,
@@ -126,6 +131,16 @@ class RecipeProcessor:
         except MealieError as e:
             print(f"✗ {slug}: {e}", file=sys.stderr)
             return RecipeResult(slug, FAILED, str(e))
+
+    def process_many(self, recipes, force: bool | None = None, stop=None) -> dict[str, int]:
+        """Process recipes one after another; returns counts per status. `stop()` returning true
+        ends the loop early (between recipes)."""
+        counts = {UPDATED: 0, SKIPPED: 0, FAILED: 0}
+        for recipe in recipes:
+            if stop and stop():
+                break
+            counts[self.process(recipe, force=force).status] += 1
+        return counts
 
     def _process(self, slug: str, recipe: dict | str, force: bool) -> RecipeResult:
         args = self.args

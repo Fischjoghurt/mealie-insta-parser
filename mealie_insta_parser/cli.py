@@ -19,7 +19,10 @@ import time
 
 from .caption import better_name, extract_caption, parse_caption
 from .mealie import MealieClient, MealieError, is_instagram
-from .pipeline import FAILED, SKIPPED, UPDATED, RecipeProcessor, format_parsed
+from .pipeline import UPDATED, SKIPPED, FAILED, RecipeProcessor, format_parsed
+from .server import DEFAULT_BULK_DELAY, ParserServer
+
+DEFAULT_PORT = 8080
 
 
 def cmd_parse_text(args: argparse.Namespace) -> int:
@@ -65,9 +68,7 @@ def process(client: MealieClient, args: argparse.Namespace) -> tuple[int, int, i
         candidates = [r for r in client.iter_recipes() if is_instagram(r)]
 
     processor = RecipeProcessor(client, args)
-    counts = {UPDATED: 0, SKIPPED: 0, FAILED: 0}
-    for summary in candidates:
-        counts[processor.process(summary).status] += 1
+    counts = processor.process_many(candidates)
     processor.save_caches()
     processor.report_usage()
     return counts[UPDATED], counts[SKIPPED], counts[FAILED]
@@ -102,14 +103,21 @@ def cmd_watch(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     import signal
 
-    from .server import ParserServer
-
-    client = _client(args)
+    client = _client(args)  # also loads .env, so PORT may come from there
     args.slug = None
-    server = ParserServer(RecipeProcessor(client, args), host=args.host, port=args.port,
+    port = args.port
+    if port is None:
+        try:
+            port = int(os.environ.get("PORT") or DEFAULT_PORT)
+        except ValueError:
+            sys.exit(f"PORT ist keine gültige Portnummer: {os.environ['PORT']!r}")
+    server = ParserServer(RecipeProcessor(client, args), host=args.host, port=port,
                           bulk_delay=args.bulk_delay)
 
     def on_sigterm(signum, frame):  # docker stop sends SIGTERM; shut down cleanly
+        # A second SIGTERM/Ctrl+C during shutdown must not interrupt it with a traceback
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, on_sigterm)
@@ -154,9 +162,9 @@ def main(argv: list[str] | None = None) -> int:
     ps = sub.add_parser("serve", help="HTTP-Dienst für Mealie-Benachrichtigungen (Webhook)")
     common(ps)
     ps.add_argument("--host", default="0.0.0.0", help="Adresse (Standard: 0.0.0.0)")
-    ps.add_argument("--port", type=int, default=8080, help="Port (Standard: 8080)")
-    ps.add_argument("--bulk-delay", type=float, default=10.0,
-                    help="Wartezeit in s vor dem Durchlauf nach einem Massenimport (Standard: 10)")
+    ps.add_argument("--port", type=int, default=None, help=f"Port (Standard: PORT oder {DEFAULT_PORT})")
+    ps.add_argument("--bulk-delay", type=float, default=DEFAULT_BULK_DELAY,
+                    help=f"Wartezeit in s vor dem Durchlauf nach einem Massenimport (Standard: {DEFAULT_BULK_DELAY:g})")
     ps.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)
