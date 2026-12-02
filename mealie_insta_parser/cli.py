@@ -106,7 +106,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     client = _client(args)
     args.slug = None
-    server = ParserServer(RecipeProcessor(client, args), host=args.host, port=args.port)
+    server = ParserServer(RecipeProcessor(client, args), host=args.host, port=args.port,
+                          bulk_delay=args.bulk_delay)
 
     def on_sigterm(signum, frame):  # docker stop sends SIGTERM; shut down cleanly
         raise SystemExit(0)
@@ -154,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
     common(ps)
     ps.add_argument("--host", default="0.0.0.0", help="Adresse (Standard: 0.0.0.0)")
     ps.add_argument("--port", type=int, default=8080, help="Port (Standard: 8080)")
+    ps.add_argument("--bulk-delay", type=float, default=10.0,
+                    help="Wartezeit in s vor dem Durchlauf nach einem Massenimport (Standard: 10)")
     ps.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)
