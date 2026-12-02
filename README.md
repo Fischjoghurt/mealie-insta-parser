@@ -127,10 +127,110 @@ python3 -m mealie_insta_parser watch --interval 300
 
 # Parser offline mit einer Caption testen
 python3 -m mealie_insta_parser parse-text caption.txt
+
+# HTTP-Dienst für Mealie-Benachrichtiger und Rezeptaktion (siehe „Docker“)
+python3 -m mealie_insta_parser serve --port 8080
 ```
 
 Verarbeitet werden nur Rezepte, deren Original-URL `instagram.com` enthält und die noch keine
 echten Zutaten/Schritte haben. Findet der Parser keine Zutaten, bleibt das Rezept unverändert.
+
+## Docker
+
+Im Betrieb läuft der Parser als Dienst `serve` neben Mealie im selben Compose. Statt regelmäßig
+abzufragen, wird er von Mealie angestoßen:
+
+- `POST /webhook`: Mealie-Benachrichtiger, Event „Rezept erstellt“. Ein Einzelimport parst genau
+  dieses Rezept; ein Massenimport (Event ohne Rezept-Slug) startet nach `--bulk-delay` Sekunden
+  (Standard: 10) einen Durchlauf über alle unverarbeiteten Instagram-Rezepte.
+- `POST /reparse`: Mealie-Rezeptaktion, parst das Rezept immer neu (wie `--force`), ausgehend von
+  der gespeicherten Notiz „Original-Caption“.
+- `GET /status`: Healthcheck des Containers.
+
+Aufträge laufen nacheinander in einer Warteschlange. Mealie bekommt sofort `202` zurück, das
+Ergebnis steht nur im Log.
+
+### Einrichtung
+
+1. Repo im Compose-Ordner (neben der `docker-compose.yml` von Mealie) klonen:
+
+   ```bash
+   git clone https://github.com/Fischjoghurt/mealie-insta-parser.git mealie-insta-parser
+   ```
+
+2. In Mealie einen eigenen API-Token für den Parser anlegen (*Profil → API-Tokens*) und in die
+   `.env` des Compose-Ordners eintragen:
+
+   ```bash
+   INSTA_PARSER_MEALIE_TOKEN=eyJ...
+   ```
+
+3. Den Service `insta-parser` aus
+   [`docker-compose.example.yml`](docker-compose.example.yml) in die eigene `docker-compose.yml`
+   übernehmen (inkl. Volume `insta-parser-cache`). Er erwartet die Services `mealie` und
+   `libretranslate` im selben Netz; ohne LibreTranslate `depends_on: libretranslate` und
+   `TRANSLATE_URL` entfernen. Ein `ports:` ist nicht nötig, Mealie erreicht den Dienst intern unter
+   `http://insta-parser:8080`.
+
+4. Probelauf ohne Schreiben:
+
+   ```bash
+   docker compose run --rm insta-parser run --dry-run
+   ```
+
+5. Dienst bauen und starten:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+6. **Benachrichtiger** in Mealie anlegen: *Haushalt → Benachrichtiger → Erstellen*
+   - Name: z. B. „Insta-Parser“
+   - Apprise-URL: `json://insta-parser:8080/webhook`
+   - Events: **nur** „Rezept erstellt“ anhaken.
+
+   Warum nur dieses Event: Der Parser schreibt das Rezept per PATCH zurück, das löst in Mealie
+   „Rezept aktualisiert“ aus. Wäre dieses Event abonniert, würde sich der Parser selbst wieder
+   anstoßen (Schleife). Der Dienst ignoriert zwar alle anderen Events, sie erzeugen aber unnötige
+   Anfragen und Log-Zeilen.
+
+7. **Rezeptaktion** anlegen: *Daten → Rezeptaktionen → Erstellen*
+   - Name: „Instagram neu parsen“
+   - Typ: POST
+   - URL: `http://insta-parser:8080/reparse`
+
+   Die Aktion erscheint dann im Menü jedes Rezepts und parst es neu.
+
+8. **`HTTP_ALLOW_LIST`**: Mealie ruft nur Adressen auf, die in `HTTP_ALLOW_LIST` erlaubt sind. Die
+   Liste muss das Docker-Netz enthalten, im Mealie-Service z. B.:
+
+   ```yaml
+   environment:
+     HTTP_ALLOW_LIST: 172.16.0.0/12
+   ```
+
+### Hinweise
+
+- **Verpasste Events:** Beim Start wird nichts nachgeholt. War der Dienst beim Import nicht
+  erreichbar, das Rezept über die Rezeptaktion „Instagram neu parsen“ nachträglich parsen (oder
+  einmalig `docker compose run --rm insta-parser run`).
+- **Keine Authentifizierung:** Die Endpunkte sind ungeschützt und nur für das interne Compose-Netz
+  gedacht. Den Port nicht nach außen freigeben.
+- **Logs:** Jeder Auftrag und sein Ergebnis (aktualisiert, übersprungen, fehlgeschlagen) stehen im
+  Log:
+
+  ```bash
+  docker compose logs -f insta-parser
+  ```
+
+- **Update:**
+
+  ```bash
+  (cd mealie-insta-parser && git pull) && docker compose up -d --build
+  ```
+
+- Der Übersetzungs-Cache liegt im Volume `insta-parser-cache` (`/cache` im Container) und bleibt
+  bei Updates erhalten.
 
 ## Tests
 
