@@ -111,7 +111,7 @@ class ServeTranslationBase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TRANSLATE_", "MYMEMORY_"))}
         env["XDG_CACHE_HOME"] = tmp.name
-        env.update(self.service_env())
+        env.update(self.start_services())
         patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -125,7 +125,7 @@ class ServeTranslationBase(unittest.TestCase):
         self.server.start()
         self.addCleanup(self.server.stop)
 
-    def service_env(self) -> dict[str, str]:
+    def start_services(self) -> dict[str, str]:
         return {}
 
     def configure(self, processor) -> None:
@@ -147,7 +147,7 @@ class TestServeLibreTranslateRecovers(ServeTranslationBase):
     # without creating foods: otherwise job 1 creates the unknown food and job 2 matches it untranslated
     options = ProcessOptions(create=False)
 
-    def service_env(self):
+    def start_services(self):
         self.libre = FlakyService(libretranslate_body).start()
         self.addCleanup(self.libre.stop)
         return {"TRANSLATE_URL": self.libre.url}
@@ -174,7 +174,7 @@ class TestServeLibreTranslateRecovers(ServeTranslationBase):
 
 
 class TestServeMyMemoryRecovers(ServeTranslationBase):
-    def service_env(self):
+    def start_services(self):
         self.mymemory = FlakyService(mymemory_body).start()
         self.addCleanup(self.mymemory.stop)
         return {"TRANSLATE_STEPS": "1"}
@@ -199,6 +199,29 @@ class TestServeMyMemoryRecovers(ServeTranslationBase):
         self.run_job("reel-en-1", 0)
         self.run_job("reel-en-2", 1)
         self.assertEqual(self.mymemory.failed(), 2)
+
+
+class TestServeLibreTranslateFallbackRecovers(ServeTranslationBase):
+    """MyMemory stays at its limit; LibreTranslate as the step fallback is down in job 1, up in job 2."""
+
+    def start_services(self):
+        self.mymemory = FlakyService(mymemory_body).start()
+        self.addCleanup(self.mymemory.stop)
+        self.libre = FlakyService(libretranslate_body).start()
+        self.addCleanup(self.libre.stop)
+        return {"TRANSLATE_STEPS": "1", "TRANSLATE_URL": self.libre.url}
+
+    def configure(self, processor):
+        processor.text_translator.primary.base_url = self.mymemory.url
+
+    def test_second_job_translates_steps_via_fallback_again(self):
+        first = self.run_job("reel-en-1", 0)
+        self.assertEqual(self.libre.failed(), 1)  # at most one failed request within a job
+        self.assertEqual(first["recipeInstructions"][0]["text"], "Preheat the oven to 200C.")
+
+        self.libre.down = False
+        second = self.run_job("reel-en-2", 1)
+        self.assertEqual(second["recipeInstructions"][0]["text"], "de Preheat the oven to 200C.")
 
 
 if __name__ == "__main__":

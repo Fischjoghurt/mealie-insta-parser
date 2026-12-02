@@ -137,10 +137,10 @@ class RecipeProcessor:
         renamed or deleted in Mealie are picked up, and let the translators retry after an outage
         (an outage counts per job; caches are kept)."""
         self._resolver = None
-        if self.text_translator:
-            self.text_translator.reset_failure()  # also resets the shared LibreTranslate instance
-        elif self.libre:
+        if self.libre:
             self.libre.reset_failure()
+        if self.text_translator:
+            self.text_translator.reset_failure()  # may reset the shared LibreTranslate again; harmless
 
     def _get_resolver(self):
         if self._resolver is None and self.options.structure:
