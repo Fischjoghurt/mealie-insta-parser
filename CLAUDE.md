@@ -23,25 +23,40 @@ python3 -m mealie_insta_parser parse-text caption.txt
 python3 -m mealie_insta_parser run --dry-run
 python3 -m mealie_insta_parser run --slug <slug> --force
 python3 -m mealie_insta_parser watch --interval 300
+
+# HTTP service for Mealie notifier/recipe action (Docker CMD; takes the run flags too)
+python3 -m mealie_insta_parser serve --port 8080 --bulk-delay 10
 ```
 
 `--dry-run` never writes and simulates unit/food creation (created objects get `id: None`, shown as "(neu)"). There is no linter or formatter configured.
 
 ## Architecture
 
-Pipeline, orchestrated by `process()` in `cli.py`:
+Pipeline: `process()` in `cli.py` selects candidates and hands each one to `RecipeProcessor.process()` (`pipeline.py`), which returns a `RecipeResult` (updated / skipped with reason / failed). A processor can be kept alive across many recipes (shared translators and Resolver); `save_caches()` may be called after each one.
 
 1. **Select** (`mealie.py`): `is_instagram()` checks `orgURL`; `needs_parsing()` is true only when ingredients and steps are all placeholders. `--force` skips that check.
 2. **Caption** (`caption.py`): `extract_caption()` gets the text from `description`. On re-parse, the stored `Original-Caption` note wins, because the description was already overwritten on the first run. `parse_caption()` returns a `ParsedRecipe` (ingredients with optional section titles, steps, notes, servings/times). Pure, heuristic: header matching, ingredient scoring, step detection, promo/hashtag/emoji stripping. `ParsedRecipe.ok` false means the recipe is left untouched.
-3. **Translate** (optional, `translate.py`): `detect_language()` is a local heuristic. For English recipes with `TRANSLATE_STEPS=1`, `TextTranslator` sends steps, name, description, section titles and tips to MyMemory and falls back to LibreTranslate (`TRANSLATE_URL`). Both cache under `~/.cache/mealie-insta-parser/`; caches are saved once at the end of `process()`. A single LibreTranslate `Translator` instance is shared between food matching and the text fallback.
-4. **Ingredients** (`ingredients.py`): `parse_ingredient()` (pure) splits a line into quantity/unit/food/note parts. `split_combined()` splits lines like "Salz und Pfeffer" into separate ingredients. `Resolver` matches against Mealie's unit and food lists in this order: existing name/plural/alias (also singularised, with leading descriptors dropped), then the built-in `EN_DE_FOODS` dictionary, then LibreTranslate. A translation is used only if it hits an existing food; otherwise the food is created under its original name. Missing units/foods are created through callbacks injected by `MealieClient.resolver()`; with `--no-create`, unknowns stay in the note.
-5. **Patch** (`mealie.py`): `build_patch()` builds the PATCH payload. It only fills servings/yield/times when the recipe has none, appends parsed notes, and re-adds the `Original-Caption` note. `cli.py` strips the old one first so `--force` doesn't duplicate it.
+3. **Translate** (optional, `translate.py`): `detect_language()` is a local heuristic. For English recipes with `TRANSLATE_STEPS=1`, `TextTranslator` sends steps, name, description, section titles and tips to MyMemory and falls back to LibreTranslate (`TRANSLATE_URL`). Both cache under `~/.cache/mealie-insta-parser/`; `process()` saves caches once at the end of a run. A single LibreTranslate `Translator` instance is shared between food matching and the text fallback.
+4. **Ingredients** (`ingredients.py`): `parse_ingredient()` (pure) splits a line into quantity/unit/food/note parts. `split_combined()` splits lines like "Salz und Pfeffer" into separate ingredients. `Resolver` matches against Mealie's unit and food lists in this order: existing name/plural/alias (also singularised, with leading descriptors dropped), then the built-in `EN_DE_FOODS` dictionary, then LibreTranslate (English recipes only, set per recipe in `pipeline.py` together with `note_translate`). A translation is used only if it hits an existing food; otherwise the food is created under its original name. Missing units/foods are created through callbacks injected by `MealieClient.resolver()`; with `--no-create`, unknowns stay in the note.
+5. **Patch** (`mealie.py`): `build_patch()` builds the PATCH payload. It only fills servings/yield/times when the recipe has none, appends parsed notes, and re-adds the `Original-Caption` note. `pipeline.py` strips the old one first so `--force` doesn't duplicate it.
 
-`MealieClient` is a thin `urllib` wrapper. `Resolver` is built lazily once per run, and `note_translate` is reset per recipe because it depends on that recipe's language.
+### Event mode (`serve`, `server.py`)
+
+`serve` is the Docker mode; Mealie triggers it, there is no polling and no catch-up on start (see `docs/adr/0001-event-getrieben-statt-polling.md`). HTTP handlers only turn the payload into `Job`s and answer 202; one `Worker` thread runs jobs in order through a single long-lived `RecipeProcessor` (Resolver rebuilt per job, so unit/food changes in Mealie are seen), logs any exception and keeps going, saving caches after each job. Results go only to the logs (German), one line per job outcome; failures to stderr like in `run`. Requests: unknown path → 404 before the body is read, missing/invalid `Content-Length` → 411/400, body over 1 MiB → 413. Port: `--port`, else env `PORT`, else 8080.
+
+Shutdown (`docker stop`: SIGTERM, 10 s grace): stop accepting, finish only the current job (the bulk delay and a running bulk pass are cut short), log and drop queued jobs, save caches. Jobs arriving after shutdown began are dropped with a log line and answered 503. A second SIGTERM is ignored.
+
+- `POST /webhook` (notifier, Apprise `json://`): only `recipe_created` is acted on; every other event is ignored, as a loop guard against the `recipe_updated` our own PATCH triggers. With `document_data.recipe_slug` → one recipe, unforced. Without a slug (bulk import) → an `ALL` job that waits `--bulk-delay` seconds, then processes all unparsed Instagram recipes (always unforced, even under `serve --force`).
+- `POST /reparse` (recipe action, type POST): `content.slug` → one recipe, forced (re-parses from the `Original-Caption` note).
+- `GET /status`: Docker healthcheck.
+
+No auth: the service is only reachable inside the Compose network. To add a route, add `path -> fn(body) -> list[Job]` to `ParserServer.routes` (raise `BadRequest` for 400); for a new job kind, register a handler in `Worker._handlers`. Docker files: `Dockerfile` (`ENTRYPOINT mealie-insta-parser`, `CMD serve`, cache in volume `/cache`), `docker-compose.example.yml`, `.env.example`; operator setup is in README, section „Docker“.
+
+`MealieClient` is a thin `urllib` wrapper. `Resolver` is built lazily once per run (per job in `serve`, via `RecipeProcessor.reset_resolver()`), and `note_translate` is reset per recipe because it depends on that recipe's language.
 
 ## Tests
 
-Tests use `unittest` only. Translator tests (`test_translate.py`, `test_mymemory.py`) start a local `http.server` fake of LibreTranslate/MyMemory on port 0, with temp cache files. No test needs a real Mealie or network access.
+Tests use `unittest` only. Translator tests (`test_translate.py`, `test_mymemory.py`) start a local `http.server` fake of LibreTranslate/MyMemory on port 0, with temp cache files. `tests/fake_mealie.py` provides `FakeMealie`, a threaded fake of the Mealie REST API (recipes, units, foods; records PATCH/POST; `fail(slug)` forces errors, `slow(slug, s)` delays answers, `replace_foods()` swaps the food list) plus `instagram_recipe()`/`parsed_recipe()` builders; use it for any test that talks to Mealie. No test needs a real Mealie or network access.
 
 ## Constraints
 

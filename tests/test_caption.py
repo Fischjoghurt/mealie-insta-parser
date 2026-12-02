@@ -113,6 +113,53 @@ Protein: 30 g"""
         self.assertEqual(r.notes, [("Nährwerte bei 3 Portionen", "Kalorien: 677 kcal\nProtein: 30 g")])
         self.assertEqual(r.servings, 3)
 
+    def test_sections_collapsed_into_one_line_each(self):
+        # As stored by Mealie: the line breaks inside each section are gone
+        cap = """EP2: Veganes Chicken Alfredo mit krossen Austernpilzen 🍄
+
+🍽️ Portionen: 2 | 🔥 Schwierigkeit: einfach
+
+Für die Austernpilze
+350–400 g Austernpilze in 2 großen, möglichst flachen Clustern 1 EL neutrales Öl ½ TL geräuchertes Paprikapulver ¼ TL Knoblauchpulver Salz und schwarzer Pfeffer
+
+Für die Pasta und Soße
+250 g Bandnudeln ohne Ei 1 EL vegane Butter 3 Knoblauchzehen 250 ml ungesüßte Hafersahne Ca. 300 ml Nudelwasser, nach Bedarf 1–3 EL Cashewparmesan 1–2 TL Zitronensaft Salz und schwarzer Pfeffer
+
+Für den Cashewparmesan
+40 g Cashewkerne 2 EL Hefeflocken ¼ TL Knoblauchpulver ¼ TL Salz
+
+Zum Servieren
+Etwas Cashewparmesan 1–2 EL frische Petersilie Frisch gemahlener schwarzer Pfeffer
+
+👨🏽‍🍳 ZUBEREITUNG
+1. Cashewkerne, Hefeflocken, Knoblauchpulver und Salz fein und krümelig mixen.
+2. Öl in einer großen Pfanne erhitzen. Pilzcluster hineingeben und 4–6 Minuten braten."""
+        r = parse_caption(cap)
+        self.assertEqual([(i.text, i.title) for i in r.ingredients], [
+            ("350–400 g Austernpilze in 2 großen, möglichst flachen Clustern", "Für die Austernpilze"),
+            ("1 EL neutrales Öl", None),
+            ("½ TL geräuchertes Paprikapulver", None),
+            ("¼ TL Knoblauchpulver", None),
+            ("Salz und schwarzer Pfeffer", None),
+            ("250 g Bandnudeln ohne Ei", "Für die Pasta und Soße"),
+            ("1 EL vegane Butter", None),
+            ("3 Knoblauchzehen", None),
+            ("250 ml ungesüßte Hafersahne", None),
+            ("Ca. 300 ml Nudelwasser, nach Bedarf", None),
+            ("1–3 EL Cashewparmesan", None),
+            ("1–2 TL Zitronensaft", None),
+            ("Salz und schwarzer Pfeffer", None),
+            ("40 g Cashewkerne", "Für den Cashewparmesan"),
+            ("2 EL Hefeflocken", None),
+            ("¼ TL Knoblauchpulver", None),
+            ("¼ TL Salz", None),
+            ("Etwas Cashewparmesan", "Zum Servieren"),
+            ("1–2 EL frische Petersilie", None),
+            ("Frisch gemahlener schwarzer Pfeffer", None),
+        ])
+        self.assertEqual([s.text[:12] for s in r.steps], ["Cashewkerne,", "Öl in einer "])
+        self.assertNotIn("Für die Austernpilze", r.description)
+
 
 class TestNoHeaders(unittest.TestCase):
     def test_ingredients_detected_without_header(self):

@@ -1,0 +1,17 @@
+.git
+.gitignore
+.claude
+.env
+.env.*
+.venv
+**/__pycache__
+**/*.pyc
+*.egg-info
+build
+dist
+tests
+docs
+docker-compose*.yml
+Dockerfile
+.dockerignore
+*.md

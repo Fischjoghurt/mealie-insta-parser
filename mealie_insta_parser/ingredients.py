@@ -170,16 +170,26 @@ def parse_ingredient(text: str) -> ParsedIngredient:
     p = ParsedIngredient(original=text)
     s = text.strip()
 
-    # notes in parentheses: "Kartoffeln (Drillinge)"
+    # notes in parentheses: "Kartoffeln (Drillinge)"; a prefix like "(Mandel-)Kochcreme" means
+    # "Mandelkochcreme or Kochcreme": note "Mandel", and keep the space so "ml" stays apart
     for m in re.findall(r"\(([^)]*)\)", s):
-        p.note_parts.append(m.strip())
-    s = re.sub(r"\s*\([^)]*\)", "", s).strip()
+        p.note_parts.append(re.sub(r"(?<=\w)-$", "", m.strip()))
+    s = re.sub(r"\s+", " ", re.sub(r"\s*\([^)]*\)\s*", " ", s)).strip()
 
     # descriptor after the first comma: "Paprikapulver, edelsüß"
     cm = re.search(r",(?!\d)", s)  # not the decimal comma in "0,5 l"
     if cm:
         p.note_parts.append(s[cm.end():].strip())
         s = s[: cm.start()].strip()
+
+    # counted phrase after the food: "Austernpilze in 2 großen, möglichst flachen Clustern"
+    pm = re.search(r"(?<=\S)\s+((?:in|zu|je)\s+\d.*)$", s)
+    if pm:
+        if cm:  # one note: "in 2 großen, möglichst flachen Clustern"
+            p.note_parts[-1] = f"{pm.group(1)}, {p.note_parts[-1]}"
+        else:
+            p.note_parts.append(pm.group(1))
+        s = s[: pm.start()].strip()
 
     # trailing note phrases
     low = s.lower()
@@ -188,6 +198,13 @@ def parse_ingredient(text: str) -> ParsedIngredient:
             p.note_parts.insert(0, s[len(s) - len(phrase):])
             s = s[: len(s) - len(phrase)].strip().rstrip(",")
             low = s.lower()
+
+    # leading "Optional", "optional:", "Optional -": a note, not part of the food
+    # (otherwise LibreTranslate turns it into "Fakultatives" while matching the food)
+    om = re.match(r"(optional)\b\s*[:\-–]?\s*(?=\S)", s, flags=re.I)
+    if om:
+        p.note_parts.insert(0, om.group(1))
+        s = s[om.end():]
 
     # "ca." / "etwa" / "approx."
     s = re.sub(r"^(?:ca\.|ca\b|etwa\b|circa\b|approx\.?|~)\s*", "", s, flags=re.I)
@@ -237,11 +254,16 @@ def split_combined(text: str) -> list[str]:
     """'Salz und Pfeffer' / 'Salt & pepper to taste' -> two ingredients (only without quantity)."""
     if re.match(r"^\s*[\d½⅓⅔¼¾]", text):
         return [text]
-    m = re.match(r"^\s*([A-Za-zÄÖÜäöüß-]+)\s+(?:und|and|&|\+)\s+([A-Za-zÄÖÜäöüß-]+)(.*)$", text)
+    m = re.match(r"^\s*([A-Za-zÄÖÜäöüß-]+)\s+(?:und|and|&|\+)\s+([A-Za-zÄÖÜäöüß-].*?)\s*$", text)
     if not m:
         return [text]
-    tail = m.group(3)
-    return [f"{m.group(1)}{tail}", f"{m.group(2)}{tail}"]
+    first, second = m.group(1), m.group(2)
+    # only a trailing note phrase is shared: "Salt & pepper to taste"; "Salz und schwarzer Pfeffer" is not
+    low = second.lower()
+    for phrase in NOTE_PHRASES:
+        if low.endswith(" " + phrase):
+            return [f"{first} {second[len(second) - len(phrase):]}", second]
+    return [first, second]
 
 
 # --------------------------------------------------------------------------

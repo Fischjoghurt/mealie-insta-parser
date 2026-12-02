@@ -393,14 +393,35 @@ def _split_inline_ingredients(text: str) -> list[str]:
     return out
 
 
+# "Austernpilze in 2 großen Clustern", "2 Dosen à 400 g": the number belongs to the item before
+_NO_SPLIT_AFTER = {"in", "zu", "je", "à", "a", "von", "aus", "mit", "für", "of", "with", "from", "into", "bis", "to"}
+# Words that start an item without quantity inside a collapsed list: "… Knoblauchpulver Salz und Pfeffer"
+_QTYLESS_STARTS = {"salz", "pfeffer", "etwas", "frisch", "frische", "frischer", "optional", "einige", "wenig",
+                   "salt", "pepper", "some", "freshly"}
+_RUN_ON_QTY = rf"(?:(?:ca\.?|etwa|approx\.?|~)\s*)?{_RANGE}\s*[A-Za-zäöüÄÖÜß]"
+
+
 def _split_run_on(text: str) -> list[str]:
-    """'200g Mehl 2 Eier 1 Prise Salz' -> split before each new quantity."""
+    """'200g Mehl 2 Eier 1 Prise Salz' -> split before each new quantity (also '1–3 EL', 'Ca. 300 ml')."""
     if len(re.findall(_NUM, text)) < 2 or _word_count(text) < 5:
         return [text]
-    pieces = re.split(rf"(?<=[A-Za-zäöüÄÖÜß)])\s+(?={_NUM}\s*[A-Za-zäöüÄÖÜß])", text)
-    if all(QTY_RE.match(p) for p in pieces[1:]) and len(pieces) >= 2:
-        return [p.strip() for p in pieces]
-    return [text]
+    cuts = [m.start(1) for m in re.finditer(rf"(?<=[A-Za-zäöüÄÖÜß)])\s+({_RUN_ON_QTY})", text, re.IGNORECASE)
+            if text[: m.start()].split()[-1].lower() not in _NO_SPLIT_AFTER]
+    pieces = [text[a:b].strip() for a, b in zip([0, *cuts], [*cuts, len(text)])]
+    if len(pieces) < 2:
+        return [text]
+    return [q for p in pieces for q in _split_qtyless(p)]
+
+
+def _split_qtyless(piece: str) -> list[str]:
+    """Inside a collapsed list, cut before an item that has no quantity:
+    '¼ TL Knoblauchpulver Salz und Pfeffer' -> ['¼ TL Knoblauchpulver', 'Salz und Pfeffer']."""
+    words = piece.split(" ")
+    for i in range(2, len(words)):
+        prev, word = words[i - 1], words[i]
+        if word.lower() in _QTYLESS_STARTS and word[:1].isupper() and prev[:1].isupper() and not UNIT_RE.match(f"1 {prev}"):
+            return [" ".join(words[:i]), *_split_qtyless(" ".join(words[i:]))]
+    return [piece]
 
 
 def _split_sentences(text: str) -> list[str]:
@@ -432,6 +453,9 @@ def _is_subheader(line: str) -> str | None:
     if not s.endswith(":"):
         if re.match(r"^(für|for)\s+(den|die|das|the)\s+\w+", s, re.I) and _word_count(s) <= 5 and not QTY_RE.match(s):
             return s.rstrip(":").strip()
+        # "Zum Servieren", "Zum Garnieren", "To serve", "For serving"
+        if re.match(r"^(?:(?:zum|zur)\s+\w+|to\s+(?:serve|garnish)|for\s+(?:serving|garnish(?:ing)?))$", s, re.I):
+            return s
         return None
     body = s[:-1].strip()
     if not body or _word_count(body) > 6 or QTY_RE.match(body):
@@ -498,6 +522,9 @@ def parse_caption(caption: str) -> ParsedRecipe:
         if state == "intro":
             if not has_ing_header and _looks_like_ingredient_block(lines, idx):
                 state = "ingredients"
+                # "Für die Austernpilze" directly above the first block is its section title, not intro
+                if intro and idx and lines[idx - 1] == intro[-1] and _is_subheader(intro[-1]):
+                    ing_title = _is_subheader(intro.pop())
             else:
                 intro.append(line)
                 continue
@@ -520,6 +547,10 @@ def parse_caption(caption: str) -> ParsedRecipe:
                 if _word_count(plain) <= 8 and not is_step_like(plain):
                     add_ing(line)
                     continue
+            if ing_title and not (_starts_with_verb(plain) or _ends_with_verb(plain) or plain.endswith(".")):
+                # first line under a section title ("Zum Servieren"), possibly a collapsed list without amounts
+                add_ing(line)
+                continue
             if is_promo(plain):
                 continue
             # Anything else ends the ingredient list -> instructions

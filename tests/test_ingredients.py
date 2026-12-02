@@ -67,6 +67,9 @@ class TestParseIngredient(unittest.TestCase):
         self.assertEqual(split_combined("Salz und Pfeffer"), ["Salz", "Pfeffer"])
         self.assertEqual(split_combined("Salt & pepper to taste"), ["Salt to taste", "pepper to taste"])
         self.assertEqual(split_combined("1 EL Salz und Pfeffer"), ["1 EL Salz und Pfeffer"])
+        self.assertEqual(split_combined("Salz und schwarzer Pfeffer"), ["Salz", "schwarzer Pfeffer"])
+        self.assertEqual(split_combined("Salz und Pfeffer nach Geschmack"),
+                         ["Salz nach Geschmack", "Pfeffer nach Geschmack"])
 
 
 class TestResolver(unittest.TestCase):
@@ -102,6 +105,36 @@ class TestResolver(unittest.TestCase):
         got, created = resolve("400 g Sojaskyr")
         self.assertEqual(got, (400, "Gramm", "Sojaskyr", ""))
         self.assertEqual(created, ["Sojaskyr"])
+
+    def test_amount_phrase_after_food_goes_to_note(self):
+        got, _ = resolve("350–400 g Austernpilze in 2 großen, möglichst flachen Clustern")
+        self.assertEqual(got, (350, "Gramm", "Austernpilze", "350–400, in 2 großen, möglichst flachen Clustern"))
+        got, _ = resolve("Ca. 300 ml Wasser, nach Bedarf")
+        self.assertEqual(got, (300, "Milliliter", "Wasser", "nach Bedarf"))
+
+    def test_parenthesised_prefix_becomes_note(self):
+        # "(Mandel-)Kochcreme" = Mandelkochcreme or plain Kochcreme: base food, prefix in the note
+        for text, expected in {
+            "200 ml (Mandel-)Kochcreme": (200, "Milliliter", "Kochcreme", "Mandel"),
+            "1 Dose (Kokos-)Sahne": (1, "Dose", "Sahne", "Kokos"),
+        }.items():
+            got, created = resolve(text)
+            with self.subTest(text=text):
+                self.assertEqual(got, expected)
+                self.assertNotIn("MlKochcreme", created)
+
+    def test_leading_optional_stays_in_note(self):
+        # LibreTranslate turns the whole line into "Fakultatives Senf"; that must not be needed
+        r = Resolver(UNITS, FOODS, translate=lambda text: text.replace("Optional", "Fakultatives"))
+        for text, expected in {
+            "Optional Senf": (0, None, "Senf", "Optional"),
+            "optional: 1 TL Senf": (1, "Teelöffel", "Senf", "optional"),
+            "Optional - Petersilie zum Garnieren": (0, None, "Petersilie", "Optional, zum Garnieren"),
+        }.items():
+            res = r.resolve(parse_ingredient(text))
+            got = (res["quantity"], (res["unit"] or {}).get("name"), (res["food"] or {}).get("name"), res["note"])
+            with self.subTest(text=text):
+                self.assertEqual(got, expected)
 
     def test_no_create_keeps_text_in_note(self):
         got, _ = resolve("400 g Sojaskyr", create=False)
