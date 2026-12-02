@@ -16,7 +16,11 @@ Tipps zurück ins Rezept.
 - Portionen (`für 4 Personen`, `serves 2`) und Zeiten (`Backzeit: 25 Min`)
 - Entfernt Hashtags, Emojis, Platzhalter-Zeilen (`.`, `⠀`) und Werbe-Zeilen („Folgt mir…“, „Link in Bio“)
 
-Die Original-Caption wird als Notiz „Original-Caption“ im Rezept behalten. Ein Titel wie
+Die Original-Caption wird als Notiz „Original-Caption“ im Rezept behalten. Tipps und andere
+Notizen aus der Caption bekommen den Titelzusatz „(aus Caption)“, z. B. „Tipp (aus Caption)“.
+Beim Neu-Parsen (`--force`, Rezeptaktion) werden diese Notizen ersetzt, Änderungen daran gehen also
+verloren. Eigene Notizen ohne den Zusatz bleiben erhalten; wer eine Caption-Notiz bearbeiten und
+behalten will, entfernt den Zusatz aus dem Titel. Ein Titel wie
 `Chef Max on Instagram: "…"` wird durch die erste sinnvolle Caption-Zeile ersetzt (`--keep-name`
 verhindert das).
 
