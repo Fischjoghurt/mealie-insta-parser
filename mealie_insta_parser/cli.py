@@ -6,6 +6,7 @@ Examples:
     mealie-insta-parser run                             # update all unparsed Instagram recipes
     mealie-insta-parser run --slug my-recipe --force    # re-parse one recipe
     mealie-insta-parser watch --interval 300            # poll every 5 minutes
+    mealie-insta-parser serve --port 8080               # HTTP service for Mealie webhooks
 """
 
 from __future__ import annotations
@@ -98,6 +99,23 @@ def cmd_watch(args: argparse.Namespace) -> int:
         time.sleep(args.interval)
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    import signal
+
+    from .server import ParserServer
+
+    client = _client(args)
+    args.slug = None
+    server = ParserServer(RecipeProcessor(client, args), host=args.host, port=args.port)
+
+    def on_sigterm(signum, frame):  # docker stop sends SIGTERM; shut down cleanly
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, on_sigterm)
+    server.serve_forever()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="mealie-insta-parser", description="Parst Instagram-Captions in Mealie zu Zutaten und Schritten.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -131,6 +149,12 @@ def main(argv: list[str] | None = None) -> int:
     common(pw)
     pw.add_argument("--interval", type=int, default=300)
     pw.set_defaults(func=cmd_watch)
+
+    ps = sub.add_parser("serve", help="HTTP-Dienst für Mealie-Benachrichtigungen (Webhook)")
+    common(ps)
+    ps.add_argument("--host", default="0.0.0.0", help="Adresse (Standard: 0.0.0.0)")
+    ps.add_argument("--port", type=int, default=8080, help="Port (Standard: 8080)")
+    ps.set_defaults(func=cmd_serve)
 
     args = p.parse_args(argv)
     return args.func(args)

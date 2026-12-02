@@ -42,7 +42,8 @@ class MealieClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")[:500]
+            with e:  # closes the response; avoids a ResourceWarning
+                detail = e.read().decode(errors="replace")[:500]
             raise MealieError(f"{method} {path} -> HTTP {e.code}: {detail}") from e
         except urllib.error.URLError as e:
             raise MealieError(f"{method} {path} -> {e.reason}") from e
