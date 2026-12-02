@@ -3,7 +3,8 @@
     "2 Dosen Kichererbsen (insg. 480 g Abtropfgewicht)"
         -> quantity 2, unit "Dose", food "Kichererbse", note "insg. 480 g Abtropfgewicht"
 
-Parsing is pure. Matching uses the unit/food lists loaded from Mealie (see `Resolver`).
+Parsing is pure. Matching uses the unit/food lists loaded from Mealie (see `Resolver`); translation
+of English lines comes in per call as the recipe's `RecipeTranslation` (see `translate.py`).
 """
 
 from __future__ import annotations
@@ -11,7 +12,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from .translate import RecipeTranslation
 
 # --------------------------------------------------------------------------
 # Units: token -> (canonical name, plural, abbreviation)
@@ -291,12 +295,7 @@ class Resolver:
         foods: list[dict],
         create_unit: Callable[[str, str | None, str | None], dict] | None = None,
         create_food: Callable[[str], dict] | None = None,
-        translate: Callable[[str], str | None] | None = None,
     ) -> None:
-        self.translate = translate
-        # set per recipe: translates the final note (English recipes only), see translate_note()
-        self.note_translate: Callable[[str], str] | None = None
-        self.translated: list[tuple[str, str]] = []  # (original food, matched German food)
         self.create_unit = create_unit
         self.create_food = create_food
         self.created_units: list[str] = []
@@ -361,11 +360,12 @@ class Resolver:
                 return f, [" ".join(words[:i])] if i else []
         return None, []
 
-    def _match_translated(self, p: ParsedIngredient) -> tuple[dict | None, list[str]]:
+    def _match_translated(self, p: ParsedIngredient,
+                          view: RecipeTranslation | None) -> tuple[dict | None, list[str]]:
         """Translate the whole line (more context than the bare word), accept only existing foods."""
-        if not self.translate:
+        if view is None:
             return None, []
-        translated = self.translate(p.original)
+        translated = view.food(p.original)
         if not translated:
             return None, []
         words = parse_ingredient(translated).food.split()
@@ -376,11 +376,11 @@ class Resolver:
         f, extra = self._match_existing(words, any_prefix=True)
         if not f:
             return None, []
-        self.translated.append((p.food, f["name"]))
+        view.record_match(p.food, f["name"])
         return f, extra  # German leftovers from the translation, e.g. "gemahlenes"
 
-    def food(self, p: ParsedIngredient) -> tuple[dict | None, list[str]]:
-        """Return (food, extra note words)."""
+    def food(self, p: ParsedIngredient, view: RecipeTranslation | None = None) -> tuple[dict | None, list[str]]:
+        """Return (food, extra note words). `view` translates English lines (LibreTranslate)."""
         words = p.food.split()
         if not words:
             return None, []
@@ -402,8 +402,8 @@ class Resolver:
                 self.created_foods.append(german)
             if f:
                 return f, [" ".join(dropped)] if dropped else []
-        # 1c) LibreTranslate, if configured
-        f, extra = self._match_translated(p)
+        # 1c) LibreTranslate, if the recipe's view translates foods
+        f, extra = self._match_translated(p, view)
         if f:
             return f, extra
         # 2) unknown: strip known descriptors, create the rest
@@ -421,18 +421,19 @@ class Resolver:
             return f, [" ".join(dropped)] if dropped else []
         return None, []
 
-    def resolve(self, p: ParsedIngredient) -> dict:
-        """Mealie RecipeIngredient fields (quantity/unit/food/note) for a parsed line."""
+    def resolve(self, p: ParsedIngredient, view: RecipeTranslation | None = None) -> dict:
+        """Mealie RecipeIngredient fields (quantity/unit/food/note) for a parsed line. `view` is the
+        recipe's translation view (food matching and the note); None translates nothing."""
         unit = self.unit(p)
-        food, extra = self.food(p)
+        food, extra = self.food(p, view)
         note_parts = [*extra, *p.note_parts]
         if p.unit and not unit:  # unknown unit and not allowed to create: keep it in the note
             note_parts.insert(0, p.unit_token or p.unit[0])
         if not food and p.food:  # unknown food and not allowed to create
             note_parts.insert(0, p.food)
         note = ", ".join(x for x in note_parts if x)
-        if note and self.note_translate:
-            note = self.note_translate(note)
+        if note and view is not None:
+            note = view.note(note)
         return {
             "quantity": p.quantity or 0,
             "unit": unit,
@@ -440,67 +441,3 @@ class Resolver:
             "note": note,
             "originalText": p.original,
         }
-
-
-# --------------------------------------------------------------------------
-# Ingredient notes: English -> German (glossary first, translator only for the rest)
-# --------------------------------------------------------------------------
-
-NOTE_GLOSSARY = {
-    # phrases
-    "to taste": "nach Geschmack", "plus more to taste": "plus mehr nach Geschmack",
-    "plus more for serving": "plus etwas mehr zum Servieren", "plus more for garnish": "plus etwas mehr zum Garnieren",
-    "for garnish": "zum Garnieren", "to garnish": "zum Garnieren", "for serving": "zum Servieren",
-    "to serve": "zum Servieren", "for frying": "zum Braten", "for greasing": "zum Einfetten",
-    "for dusting": "zum Bestäuben", "as needed": "nach Bedarf", "if needed": "bei Bedarf", "or more": "oder mehr",
-    "room temperature": "zimmerwarm", "at room temperature": "zimmerwarm",
-    "drained and rinsed": "abgetropft und abgespült", "peeled and deveined": "geschält und entdarmt",
-    "juice and zest": "Saft und Abrieb", "zest and juice": "Abrieb und Saft",
-    "cut into cubes": "in Würfel geschnitten", "cut into pieces": "in Stücke geschnitten",
-    "cut into strips": "in Streifen geschnitten", "cut into wedges": "in Spalten geschnitten",
-    "cut into bite-sized pieces": "in mundgerechte Stücke geschnitten", "bite-sized pieces": "mundgerechte Stücke",
-    "stems removed": "ohne Stiele", "seeds removed": "ohne Kerne", "skin on": "mit Haut", "skin-on": "mit Haut",
-    "bone-in": "mit Knochen", "store-bought": "gekauft", "loosely packed": "locker gefüllt",
-    "firmly packed": "festgedrückt", "lightly packed": "locker gefüllt", "any kind": "beliebige Sorte",
-    "of choice": "nach Wahl", "of your choice": "nach Wahl",
-    # single words (also used word by word: "finely grated" -> "fein gerieben")
-    "fresh": "frisch", "chopped": "gehackt", "minced": "fein gehackt", "diced": "gewürfelt", "cubed": "gewürfelt",
-    "sliced": "in Scheiben", "melted": "geschmolzen", "softened": "zimmerwarm", "optional": "optional",
-    "divided": "aufgeteilt", "drained": "abgetropft", "rinsed": "abgespült", "packed": "festgedrückt",
-    "shredded": "geraspelt", "grated": "gerieben", "ground": "gemahlen", "juiced": "ausgepresst",
-    "zested": "abgerieben", "peeled": "geschält", "deveined": "entdarmt", "seeded": "entkernt",
-    "deseeded": "entkernt", "pitted": "entsteint", "cored": "entkernt", "halved": "halbiert",
-    "quartered": "geviertelt", "crushed": "zerdrückt", "smashed": "angedrückt", "mashed": "zerstampft",
-    "cooked": "gekocht", "uncooked": "ungekocht", "raw": "roh", "frozen": "tiefgekühlt", "thawed": "aufgetaut",
-    "dried": "getrocknet", "toasted": "geröstet", "roasted": "geröstet", "boneless": "ohne Knochen",
-    "skinless": "ohne Haut", "large": "groß", "small": "klein", "medium": "mittelgroß", "ripe": "reif",
-    "heaping": "gehäuft", "heaped": "gehäuft", "level": "gestrichen", "warm": "warm", "cold": "kalt",
-    "chilled": "gekühlt", "beaten": "verquirlt", "whisked": "verquirlt", "sifted": "gesiebt",
-    "unsalted": "ungesalzen", "salted": "gesalzen", "unsweetened": "ungesüßt", "sweetened": "gesüßt",
-    "plain": "natur", "trimmed": "geputzt", "washed": "gewaschen", "soaked": "eingeweicht",
-    "homemade": "selbstgemacht", "about": "etwa", "approximately": "ungefähr", "roughly": "grob",
-    "finely": "fein", "coarsely": "grob", "thinly": "dünn", "thickly": "dick", "lightly": "leicht",
-    "freshly": "frisch", "well": "gut", "and": "und", "or": "oder", "extra": "extra", "more": "mehr",
-    "hot": "heiß", "boiling": "kochend", "lukewarm": "lauwarm", "whole": "ganz", "fine": "fein",
-    "thick": "dick", "thin": "dünn", "big": "groß", "little": "klein", "leftover": "übrig",
-    "organic": "Bio", "smoked": "geräuchert", "sweet": "süß", "spicy": "scharf", "mild": "mild",
-}
-
-
-def translate_note(note: str, fallback: Callable[[str], str | None] | None = None) -> str:
-    """Translate an English ingredient note part by part ("finely chopped, divided" -> "fein gehackt, aufgeteilt")."""
-    if not note:
-        return note
-    out = []
-    for part in [p.strip() for p in note.split(",")]:
-        key = part.lower().strip(" .")
-        if not re.search(r"[A-Za-z]", key):  # "2–3", "480 g"
-            out.append(part)
-        elif key in NOTE_GLOSSARY:
-            out.append(NOTE_GLOSSARY[key])
-        elif all(w in NOTE_GLOSSARY for w in key.split()):
-            out.append(" ".join(NOTE_GLOSSARY[w] for w in key.split()))
-        else:
-            translated = fallback(part) if fallback else None
-            out.append(translated or part)  # None: already German or translator unavailable
-    return ", ".join(dict.fromkeys(p for p in out if p))  # drop duplicates, keep order

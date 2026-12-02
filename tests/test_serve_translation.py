@@ -180,7 +180,7 @@ class TestServeMyMemoryRecovers(ServeTranslationBase):
         return {"TRANSLATE_STEPS": "1"}
 
     def configure(self, processor):
-        processor.text_translator.primary.base_url = self.mymemory.url
+        processor.translation.mymemory.base_url = self.mymemory.url
 
     @staticmethod
     def steps(payload):
@@ -212,7 +212,7 @@ class TestServeLibreTranslateFallbackRecovers(ServeTranslationBase):
         return {"TRANSLATE_STEPS": "1", "TRANSLATE_URL": self.libre.url}
 
     def configure(self, processor):
-        processor.text_translator.primary.base_url = self.mymemory.url
+        processor.translation.mymemory.base_url = self.mymemory.url
 
     def test_second_job_translates_steps_via_fallback_again(self):
         first = self.run_job("reel-en-1", 0)

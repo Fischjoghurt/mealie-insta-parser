@@ -1,6 +1,9 @@
 import unittest
 
-from mealie_insta_parser.ingredients import Resolver, parse_ingredient, split_combined, translate_note
+from mealie_insta_parser.ingredients import Resolver, parse_ingredient, split_combined
+from mealie_insta_parser.translate import Translation, translate_note
+
+ENGLISH = "Add the oil to the pan and stir it for 5 minutes."
 
 UNITS = [
     {"id": "u-g", "name": "Gramm", "abbreviation": "g"},
@@ -72,6 +75,20 @@ class TestParseIngredient(unittest.TestCase):
                          ["Salz nach Geschmack", "Pfeffer nach Geschmack"])
 
 
+class FoodOnlyView:
+    """Minimal per-recipe view: translates food lines only, notes stay as they are."""
+
+    def __init__(self, food):
+        self.food = food
+        self.matches = []
+
+    def note(self, s):
+        return s
+
+    def record_match(self, original, food_name):
+        self.matches.append((original, food_name))
+
+
 class TestResolver(unittest.TestCase):
     def test_german_lines(self):
         cases = {
@@ -125,13 +142,14 @@ class TestResolver(unittest.TestCase):
 
     def test_leading_optional_stays_in_note(self):
         # LibreTranslate turns the whole line into "Fakultatives Senf"; that must not be needed
-        r = Resolver(UNITS, FOODS, translate=lambda text: text.replace("Optional", "Fakultatives"))
+        r = Resolver(UNITS, FOODS)
+        view = FoodOnlyView(lambda text: text.replace("Optional", "Fakultatives"))
         for text, expected in {
             "Optional Senf": (0, None, "Senf", "Optional"),
             "optional: 1 TL Senf": (1, "Teelöffel", "Senf", "optional"),
             "Optional - Petersilie zum Garnieren": (0, None, "Petersilie", "Optional, zum Garnieren"),
         }.items():
-            res = r.resolve(parse_ingredient(text))
+            res = r.resolve(parse_ingredient(text), view)
             got = (res["quantity"], (res["unit"] or {}).get("name"), (res["food"] or {}).get("name"), res["note"])
             with self.subTest(text=text):
                 self.assertEqual(got, expected)
@@ -167,11 +185,15 @@ class TestNoteTranslation(unittest.TestCase):
 
     def test_resolver_applies_note_translation(self):
         r, _ = resolver()
-        r.note_translate = translate_note
-        res = r.resolve(parse_ingredient("4 tbsp fresh parsley"))
+        view = Translation().for_recipe(ENGLISH)  # glossary only, no service
+        res = r.resolve(parse_ingredient("4 tbsp fresh parsley"), view)
         self.assertEqual((res["food"]["name"], res["note"]), ("Petersilie", "frisch"))
-        res = r.resolve(parse_ingredient("Salz to taste"))
+        res = r.resolve(parse_ingredient("Salz to taste"), view)
         self.assertEqual(res["note"], "nach Geschmack")
+
+    def test_resolver_without_view_keeps_note(self):
+        r, _ = resolver()
+        self.assertEqual(r.resolve(parse_ingredient("Salz to taste"))["note"], "to taste")
 
 
 if __name__ == "__main__":

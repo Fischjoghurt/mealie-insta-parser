@@ -11,7 +11,9 @@ from unittest import mock
 
 from mealie_insta_parser.mealie import MealieClient
 from mealie_insta_parser.pipeline import ProcessOptions, RecipeProcessor, SkipReason, Status
+from mealie_insta_parser.translate import Translation
 from tests.fake_mealie import SAMPLE_CAPTION, FakeMealie, instagram_recipe, parsed_recipe
+from tests.test_translation import FakeLibre, FakeMyMemory
 
 ENGLISH_CAPTION = """Crispy chickpea bowl
 
@@ -140,3 +142,109 @@ class TestRecipeProcessor(unittest.TestCase):
         cache = Path(tmp) / "mealie-insta-parser" / "translations.json"
         self.assertTrue(cache.exists())
         self.assertTrue(json.loads(cache.read_text(encoding="utf-8")))
+
+
+OTHER_ENGLISH_CAPTION = """Simple rice bowl
+
+Ingredients:
+- 1 cup rice
+- 1 tbsp olive oil
+
+Instructions:
+Cook the rice for 15 minutes.
+Add the oil and serve."""
+
+
+# the zorblax line matches "Zauberpulver" via translation; "rice" is unknown and must be created
+MATCH_THEN_CREATE_CAPTION = """Zorblax rice
+
+Ingredients:
+- 2 tbsp frobnicated zorblax
+- 1 cup rice
+
+Instructions:
+Cook the rice for 15 minutes.
+Stir in the zorblax and serve."""
+
+# only foods Mealie already knows: nothing is created
+KNOWN_FOODS_CAPTION = """Magic powder shot
+
+Ingredients:
+- 1 tbsp Zauberpulver
+- 2 tbsp Zauberpulver
+
+Instructions:
+Mix the powder with the water.
+Drink it all at once."""
+
+
+class TestProcessorWithInjectedTranslation(unittest.TestCase):
+    """A `Translation` with fake adapters is passed in; no environment variables are involved."""
+
+    def setUp(self):
+        self.mealie = FakeMealie(
+            recipes=[instagram_recipe("reel-en", ENGLISH_CAPTION), instagram_recipe("reel-en-2", OTHER_ENGLISH_CAPTION),
+                     instagram_recipe("reel-de", SAMPLE_CAPTION)],
+            foods=[{"id": "f-zauber", "name": "Zauberpulver"}],
+        )
+        self.mealie.start()
+        self.addCleanup(self.mealie.stop)
+        self.client = MealieClient(self.mealie.url, "t")
+        self.mymemory = FakeMyMemory()
+        self.libre = FakeLibre(answers={"2 tbsp frobnicated zorblax": "2 EL Zauberpulver"})
+        self.processor = RecipeProcessor(self.client, ProcessOptions(),
+                                         translation=Translation(mymemory=self.mymemory, libre=self.libre))
+
+    def process(self, recipe, **kw):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            result = self.processor.process(recipe, **kw)
+        return result, out.getvalue()
+
+    def test_english_recipe_is_translated(self):
+        result, out = self.process("reel-en")
+        self.assertEqual(result.status, Status.UPDATED)
+        self.assertTrue(result.translated)
+        self.assertIn("übersetzt (en→de, ", out)
+        self.assertIn("  übersetzt: frobnicated zorblax → Zauberpulver", out)
+        payload = self.mealie.patches[-1][1]
+        self.assertEqual(payload["recipeInstructions"][0]["text"], "MM[Preheat the oven to 200C.]")
+
+    def test_german_recipe_after_english_one_uses_no_translation(self):
+        self.process("reel-en")
+        mm_calls, libre_calls = len(self.mymemory.calls), len(self.libre.calls)
+        self.assertTrue(mm_calls and libre_calls)
+
+        result, out = self.process("reel-de")
+        self.assertEqual(result.status, Status.UPDATED)
+        self.assertFalse(result.translated)
+        self.assertNotIn("übersetzt", out)
+        self.assertEqual((len(self.mymemory.calls), len(self.libre.calls)), (mm_calls, libre_calls))
+
+    def test_failed_recipe_leaves_no_stale_translation_lines(self):
+        # The translated food matches first, then creating the next (unknown) food fails, i.e. the
+        # recipe fails between recording the match and printing it.
+        self.mealie.fail_creation("/api/foods")
+        failed, _ = self.process(instagram_recipe("reel-en", MATCH_THEN_CREATE_CAPTION))
+        self.assertEqual(failed.status, Status.FAILED)
+        self.assertIn("2 tbsp frobnicated zorblax", self.libre.calls)
+        self.assertEqual(self.mealie.patches, [])
+
+        self.mealie.add_recipe(instagram_recipe("reel-known", KNOWN_FOODS_CAPTION))
+        result, out = self.process("reel-known")
+        self.assertEqual(result.status, Status.UPDATED)
+        self.assertNotIn("zorblax", out)
+
+    def test_save_caches_and_usage(self):
+        self.process("reel-en")
+        self.processor.save_caches()
+        self.assertEqual((self.mymemory.saved, self.libre.saved), (1, 1))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.processor.report_usage()
+        self.assertRegex(out.getvalue(), r"^MyMemory: \d+ Zeichen in diesem Lauf \(Tageslimit ca\. 5\.000\)\n$")
+
+    def test_new_job_resets_translation(self):
+        self.processor.new_job()
+        self.assertEqual((self.mymemory.resets, self.libre.resets), (1, 1))
+

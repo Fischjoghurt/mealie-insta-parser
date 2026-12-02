@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import tempfile
 import threading
@@ -6,10 +8,11 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from mealie_insta_parser.caption import parse_caption
 from mealie_insta_parser.translate import (
-    MyMemoryTranslator, TextTranslator, TranslationUnavailable, _chunks, detect_language, translate_recipe,
+    MyMemoryTranslator, Translation, TranslationUnavailable, _chunks, detect_language,
 )
+
+ENGLISH = "Add the oil to the pan and stir it for 5 minutes."
 
 
 class FakeMyMemory(BaseHTTPRequestHandler):
@@ -74,6 +77,10 @@ class TestMyMemory(Base):
         self.mm(email="me@example.org")("Stir.")
         self.assertEqual(FakeMyMemory.requests[0]["de"], "me@example.org")
 
+    def test_daily_limit_depends_on_email(self):
+        self.assertEqual(self.mm().daily_limit, 5_000)
+        self.assertEqual(self.mm(email="me@example.org").daily_limit, 50_000)
+
     def test_cache(self):
         t = self.mm()
         t("Stir well.")
@@ -100,15 +107,18 @@ class TestMyMemory(Base):
             t("Something else.")
         self.assertEqual(len(FakeMyMemory.requests), 1)  # no further requests after the quota hit
 
+    def text(self, translation, text):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return translation.for_recipe(ENGLISH).text(text)
+
     def test_fallback_to_libretranslate(self):
         FakeMyMemory.quota_left = 0
-        tt = TextTranslator(self.mm(), fallback=lambda text: f"LT[{text}]")
-        self.assertEqual(tt("Stir."), "LT[Stir.]")
-        self.assertEqual(tt.used_fallback, 1)
+        libre = lambda text: f"LT[{text}]"  # noqa: E731
+        self.assertEqual(self.text(Translation(mymemory=self.mm(), libre=libre), "Stir."), "LT[Stir.]")
 
     def test_no_fallback_keeps_original(self):
         FakeMyMemory.quota_left = 0
-        self.assertEqual(TextTranslator(self.mm())("Stir."), "Stir.")
+        self.assertEqual(self.text(Translation(mymemory=self.mm()), "Stir."), "Stir.")
 
 
 class TestChunks(unittest.TestCase):
@@ -135,28 +145,6 @@ class TestDetectLanguage(unittest.TestCase):
 
     def test_unclear(self):
         self.assertIsNone(detect_language("Pasta 🍝"))
-
-
-class TestTranslateRecipe(unittest.TestCase):
-    def test_translates_text_parts_not_ingredients(self):
-        parsed = parse_caption("""Creamy pasta
-
-Ingredients:
-For the sauce:
-- 200 ml cream
-
-Instructions:
-Heat the cream.
-Add the pasta.
-
-Tip: Use fresh pasta.""")
-        name = translate_recipe(parsed, "Creamy pasta", lambda t: f"<{t}>")
-        self.assertEqual(name, "<Creamy pasta>")
-        self.assertEqual([s.text for s in parsed.steps], ["<Heat the cream.>", "<Add the pasta.>"])
-        self.assertEqual(parsed.description, "<Creamy pasta>")
-        self.assertEqual(parsed.ingredients[0].title, "<For the sauce>")
-        self.assertEqual(parsed.ingredients[0].text, "200 ml cream")  # ingredients go through the resolver
-        self.assertEqual(parsed.notes, [("<Tip>", "<Use fresh pasta.>")])
 
 
 if __name__ == "__main__":

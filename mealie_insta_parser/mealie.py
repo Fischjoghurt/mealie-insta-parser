@@ -7,10 +7,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 
 from .caption import ParsedRecipe
 from .ingredients import Resolver, parse_ingredient, split_combined
+
+if TYPE_CHECKING:
+    from .translate import RecipeTranslation
 
 PLACEHOLDER_INGREDIENTS = {"could not detect ingredients", ""}
 PLACEHOLDER_STEPS = {"could not detect instructions", ""}
@@ -80,18 +83,17 @@ class MealieClient:
     def create_food(self, name: str) -> dict:
         return self._request("POST", "/api/foods", body={"name": name})
 
-    def resolver(self, dry_run: bool = False, create: bool = True, translate=None) -> Resolver:
+    def resolver(self, dry_run: bool = False, create: bool = True) -> Resolver:
         """Resolver bound to this Mealie instance. In dry-run, missing units/foods are only simulated."""
         if not create:
-            return Resolver(self.list_units(), self.list_foods(), translate=translate)
+            return Resolver(self.list_units(), self.list_foods())
         if dry_run:
             return Resolver(
                 self.list_units(), self.list_foods(),
                 create_unit=lambda n, pl, ab: {"id": None, "name": n, "pluralName": pl, "abbreviation": ab or ""},
                 create_food=lambda n: {"id": None, "name": n},
-                translate=translate,
             )
-        return Resolver(self.list_units(), self.list_foods(), self.create_unit, self.create_food, translate=translate)
+        return Resolver(self.list_units(), self.list_foods(), self.create_unit, self.create_food)
 
 
 # --------------------------------------------------------------------------
@@ -124,7 +126,9 @@ def _ref(obj: dict | None) -> dict | None:
     return {k: obj[k] for k in ("id", "name", "pluralName", "abbreviation") if k in obj}
 
 
-def build_ingredients(parsed: ParsedRecipe, resolver: Resolver | None) -> list[dict]:
+def build_ingredients(parsed: ParsedRecipe, resolver: Resolver | None,
+                      view: RecipeTranslation | None = None) -> list[dict]:
+    """Mealie ingredients for `parsed`; `view` is the recipe's translation view, passed on to the Resolver."""
     out = []
     for ing in parsed.ingredients:
         title = ing.title
@@ -132,7 +136,7 @@ def build_ingredients(parsed: ParsedRecipe, resolver: Resolver | None) -> list[d
             item = {"referenceId": str(uuid.uuid4()), "title": title, "originalText": ing.text}
             title = None
             if resolver:
-                resolved = resolver.resolve(parse_ingredient(line))
+                resolved = resolver.resolve(parse_ingredient(line), view)
                 item.update(resolved, unit=_ref(resolved["unit"]), food=_ref(resolved["food"]), originalText=ing.text)
             else:
                 item.update(note=line, quantity=0, unit=None, food=None)
@@ -142,9 +146,9 @@ def build_ingredients(parsed: ParsedRecipe, resolver: Resolver | None) -> list[d
 
 def build_patch(recipe: dict, parsed: ParsedRecipe, original_caption: str,
                 new_name: str | None = None, keep_caption: bool = True,
-                resolver: Resolver | None = None) -> dict:
+                resolver: Resolver | None = None, view: RecipeTranslation | None = None) -> dict:
     """Build the PATCH payload for Mealie from a parsed caption."""
-    ingredients = build_ingredients(parsed, resolver)
+    ingredients = build_ingredients(parsed, resolver, view)
 
     steps = [
         {"id": str(uuid.uuid4()), "title": st.title or "", "summary": "", "text": st.text, "ingredientReferences": []}
