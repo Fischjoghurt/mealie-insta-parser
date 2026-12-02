@@ -108,7 +108,7 @@ class Worker:
                     _log_dropped(job)
                 break
             try:
-                self.processor.reset_resolver()  # pick up units/foods changed in Mealie meanwhile
+                self.processor.new_job()  # fresh units/foods from Mealie; translators retry after an outage
                 self._handlers[job.kind](job)
             except Exception as e:  # one broken job must not stop the service
                 log_error(f"✗ {job.slug or 'Durchlauf'}: Auftrag fehlgeschlagen: {e!r}")

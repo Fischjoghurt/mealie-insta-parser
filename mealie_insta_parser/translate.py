@@ -30,13 +30,17 @@ class Translator:
         self.cache_path = cache_path if cache_path is not None else default_cache_path()
         self._cache: dict[str, str | None] = self._load()
         self._dirty = False
-        self._failed = False  # stop asking after the server failed once in this run
+        self._failed = False  # stop asking after the server failed once, until reset_failure()
 
     def _load(self) -> dict[str, str | None]:
         try:
             return json.loads(self.cache_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
+
+    def reset_failure(self) -> None:
+        """Ask the server again after an outage; the cache is kept."""
+        self._failed = False
 
     def save(self) -> None:
         if not self._dirty:
@@ -66,7 +70,7 @@ class Translator:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read())
         except (urllib.error.URLError, OSError, ValueError) as e:
-            print(f"LibreTranslate nicht erreichbar ({self.url}): {e}. Übersetzung für diesen Lauf aus.",
+            print(f"LibreTranslate nicht erreichbar ({self.url}): {e}. Übersetzung bis zum nächsten Auftrag bzw. Lauf aus.",
                   file=sys.stderr)
             self._failed = True
             return None
@@ -132,7 +136,11 @@ class MyMemoryTranslator:
         except (OSError, ValueError):
             self._cache = {}
         self._dirty = False
-        self._unavailable: str | None = None
+        self._unavailable: str | None = None  # set after the first failure, until reset_failure()
+
+    def reset_failure(self) -> None:
+        """Ask MyMemory again after a quota/network failure; the cache is kept."""
+        self._unavailable = None
 
     def save(self) -> None:
         if self._dirty:
@@ -213,6 +221,13 @@ class TextTranslator:
                 self.used_fallback += 1
                 return result
         return text
+
+    def reset_failure(self) -> None:
+        """Retry both services (and warn again) after an outage; caches are kept."""
+        self.warned = False
+        for t in (self.primary, self.fallback):
+            if t:
+                t.reset_failure()
 
     def save(self) -> None:
         for t in (self.primary, self.fallback):
