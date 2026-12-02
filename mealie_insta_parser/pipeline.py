@@ -2,7 +2,7 @@
 
 `RecipeProcessor` owns the translators and the (lazily built) Resolver, so they are
 shared across recipes. The Resolver indexes units/foods it creates itself, so it stays
-current within a run; `serve` calls `reset_resolver()` per job to see changes made in Mealie. Console output is identical to what `run` always printed.
+current within a run; `serve` calls `new_job()` per job to see changes made in Mealie and to retry translators after an outage. Console output is identical to what `run` always printed.
 """
 
 from __future__ import annotations
@@ -132,10 +132,15 @@ class RecipeProcessor:
         self.text_translator = make_text_translator(self.options, self.libre)
         self._resolver = None
 
-    def reset_resolver(self) -> None:
-        """Forget the unit/food index; the next recipe reloads it from Mealie. Long-lived callers
-        call this per job so units/foods renamed or deleted in Mealie are picked up."""
+    def new_job(self) -> None:
+        """Start of a job for long-lived callers (`serve`): forget the unit/food index so units/foods
+        renamed or deleted in Mealie are picked up, and let the translators retry after an outage
+        (an outage counts per job; caches are kept)."""
         self._resolver = None
+        if self.text_translator:
+            self.text_translator.reset_failure()  # also resets the shared LibreTranslate instance
+        elif self.libre:
+            self.libre.reset_failure()
 
     def _get_resolver(self):
         if self._resolver is None and self.options.structure:
