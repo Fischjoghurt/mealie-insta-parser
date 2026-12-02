@@ -1,0 +1,24 @@
+# Beispiel: nur der Service insta-parser. In die bestehende Mealie-docker-compose.yml
+# übernehmen (Services mealie und libretranslate im selben Default-Netz).
+# Repo als Unterordner klonen: git clone <repo> mealie-insta-parser
+# Update: (cd mealie-insta-parser && git pull) && docker compose up -d --build
+services:
+  insta-parser:
+    build: ./mealie-insta-parser
+    restart: unless-stopped
+    mem_limit: 128M
+    depends_on:
+      - mealie
+      - libretranslate
+    environment:
+      MEALIE_URL: http://mealie:9000
+      MEALIE_TOKEN: ${INSTA_PARSER_MEALIE_TOKEN}
+      TRANSLATE_URL: http://libretranslate:5000
+      TRANSLATE_STEPS: "1"
+      # MYMEMORY_EMAIL: ${MYMEMORY_EMAIL}
+    volumes:
+      - insta-parser-cache:/cache
+    # kein ports: – nur im Compose-Netz erreichbar (http://insta-parser:8080)
+
+volumes:
+  insta-parser-cache:
