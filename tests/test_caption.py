@@ -1,7 +1,6 @@
 import unittest
 
 from mealie_insta_parser.caption import better_name, extract_caption, parse_caption
-from mealie_insta_parser.mealie import build_patch, needs_parsing
 
 
 def texts(items):
@@ -229,25 +228,6 @@ class TestOgExtraction(unittest.TestCase):
     def test_better_name(self):
         self.assertEqual(better_name('Chef Max on Instagram: "…"', "Die beste Lasagne 🍝 ever!\nZutaten:\n1 Packung Platten"), "Die beste Lasagne ever")
         self.assertIsNone(better_name("Lasagne", "irrelevant"))
-
-
-class TestMealiePayload(unittest.TestCase):
-    def test_needs_parsing(self):
-        self.assertTrue(needs_parsing({
-            "recipeIngredient": [{"note": "Could not detect ingredients"}],
-            "recipeInstructions": [{"text": "Could not detect instructions"}],
-        }))
-        self.assertTrue(needs_parsing({"recipeIngredient": [], "recipeInstructions": []}))
-        self.assertFalse(needs_parsing({"recipeIngredient": [{"note": "1 Ei"}], "recipeInstructions": []}))
-
-    def test_build_patch(self):
-        r = parse_caption("Zutaten:\n1 Ei\n2 EL Mehl\nZubereitung:\nAlles verrühren.\nfür 2 Personen")
-        p = build_patch({"notes": []}, r, "orig", "Neuer Name")
-        self.assertEqual([i["note"] for i in p["recipeIngredient"]], ["1 Ei", "2 EL Mehl"])
-        self.assertEqual(p["recipeInstructions"][0]["text"], "Alles verrühren.")
-        self.assertEqual(p["name"], "Neuer Name")
-        self.assertEqual(p["notes"][-1], {"title": "Original-Caption", "text": "orig"})
-        self.assertEqual(p["recipeServings"], 2)
 
 
 if __name__ == "__main__":

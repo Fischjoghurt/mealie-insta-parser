@@ -18,8 +18,9 @@ import sys
 import time
 
 from .caption import better_name, extract_caption, parse_caption
-from .mealie import MealieClient, MealieError, is_instagram
+from .mealie import MealieClient, MealieError
 from .pipeline import ProcessOptions, RecipeProcessor, Status, format_parsed
+from .rebuild import is_instagram
 from .server import DEFAULT_BULK_DELAY, ParserServer
 
 DEFAULT_PORT = 8080

@@ -26,8 +26,9 @@ from enum import StrEnum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
-from .mealie import MealieError, is_instagram
-from .pipeline import RecipeProcessor, SkipReason, Status
+from .mealie import MealieError
+from .pipeline import RecipeProcessor, Status
+from .rebuild import SkipReason, is_instagram
 
 class JobKind(StrEnum):
     RECIPE = "recipe"  # one recipe by slug; force=False only parses placeholder recipes
