@@ -6,7 +6,7 @@ import unittest
 from mealie_insta_parser.caption import parse_caption
 from mealie_insta_parser.ingredients import Resolver
 from mealie_insta_parser.rebuild import (
-    CAPTION_NOTE_TITLE, Rebuild, SkipReason, build_patch, is_instagram, needs_parsing, rebuild_recipe,
+    CAPTION_NOTE_TITLE, PARSED_NOTE_MARKER, Rebuild, SkipReason, build_patch, is_instagram, needs_parsing, rebuild_recipe,
 )
 from mealie_insta_parser.translate import Translation
 
@@ -70,6 +70,62 @@ class TestSkip(RebuildCase):
         self.assertEqual(self.resolver_calls, 1)
 
 
+TIP = {"title": "Tipp (aus Caption)", "text": "Mit Salz abschmecken."}
+
+
+class TestParsedNotes(RebuildCase):
+    def test_parsed_notes_are_marked(self):
+        result = self.rebuild(recipe(description=TIP_CAPTION))
+        self.assertEqual(result.payload["notes"][0], TIP)
+
+    def test_repeated_force_does_not_duplicate(self):
+        notes = self.rebuild(recipe(description=TIP_CAPTION)).payload["notes"]
+        for _ in range(3):
+            notes = self.rebuild(parsed(notes), force=True).payload["notes"]
+        self.assertEqual(notes, [TIP, {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION}])
+
+    def test_marked_notes_replaced_user_notes_kept(self):
+        notes = [{"title": "Eigene", "text": "Mit Parmesan"},
+                 {"title": "Tipp (aus Caption)", "text": "Veralteter Tipp"},
+                 {"title": PARSED_NOTE_MARKER, "text": "Alter Text ohne Titel"},
+                 {"title": "Später", "text": "Nach dem Parsen ergänzt"},
+                 {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION}]
+        result = self.rebuild(parsed(notes), force=True)
+        self.assertEqual(result.payload["notes"], [
+            {"title": "Eigene", "text": "Mit Parmesan"},
+            {"title": "Später", "text": "Nach dem Parsen ergänzt"},
+            TIP,
+            {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION},
+        ])
+
+    def test_unmarked_legacy_duplicate_dropped(self):
+        notes = [{"title": "Tipp", "text": " Mit Salz abschmecken. "},
+                 {"title": "Tipp", "text": "Mit Salz abschmecken und Pfeffer."},
+                 {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION}]
+        result = self.rebuild(parsed(notes), force=True)
+        self.assertEqual(result.payload["notes"], [
+            {"title": "Tipp", "text": "Mit Salz abschmecken und Pfeffer."},
+            TIP,
+            {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION},
+        ])
+
+    def test_note_with_marker_removed_by_user_survives(self):
+        notes = [{"title": "Tipp", "text": "Mit Salz abschmecken, aber wenig."},
+                 {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION}]
+        result = self.rebuild(parsed(notes), force=True)
+        self.assertEqual(result.payload["notes"][0], {"title": "Tipp", "text": "Mit Salz abschmecken, aber wenig."})
+
+    def test_untitled_parsed_note(self):
+        r = parse_caption(CAPTION)
+        r.notes = [("", "Ohne Titel"), ("  ", "Nur Leerzeichen")]
+        p = build_patch({"notes": [{"title": PARSED_NOTE_MARKER, "text": "Alt"}]}, r, "orig")
+        self.assertEqual(p["notes"], [
+            {"title": PARSED_NOTE_MARKER, "text": "Ohne Titel"},
+            {"title": PARSED_NOTE_MARKER, "text": "Nur Leerzeichen"},
+            {"title": CAPTION_NOTE_TITLE, "text": "orig"},
+        ])
+
+
 class TestCaptionNote(RebuildCase):
     def test_note_wins_over_description(self):
         result = self.rebuild(recipe(description=OTHER_CAPTION,
@@ -108,7 +164,7 @@ class TestCaptionNote(RebuildCase):
         result = self.rebuild(parsed(notes), force=True, caption_note=True)
         self.assertEqual(result.payload["notes"], [
             {"title": "Eigene", "text": "Mit Parmesan"},
-            {"title": "Tipp", "text": "Mit Salz abschmecken."},
+            {"title": "Tipp (aus Caption)", "text": "Mit Salz abschmecken."},
             {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION},
         ])
 
@@ -121,7 +177,7 @@ class TestCaptionNote(RebuildCase):
             {"title": "Tipp", "text": "Heiß servieren"},
             {"title": CAPTION_NOTE_TITLE, "text": TIP_CAPTION},
             {"title": "Eigene", "text": "Mit Parmesan"},
-            {"title": "Tipp", "text": "Mit Salz abschmecken."},
+            {"title": "Tipp (aus Caption)", "text": "Mit Salz abschmecken."},
         ])
 
     def test_no_caption_note_reparse_keeps_only_last_non_empty_note(self):

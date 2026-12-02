@@ -5,7 +5,9 @@ about the Original-Caption note live here: the note wins over the description (t
 already replaced on the first run). With `caption_note`, all old Original-Caption notes are dropped
 and exactly one new one is appended; without it, no new note is created: the note the caption came
 from (the last non-empty one) stays at its position and all other Original-Caption notes are dropped.
-Servings, yield and times are only filled when the recipe has none. The only side effect is the
+Notes parsed from the caption carry the title marker ' (aus Caption)' and are replaced on every
+re-parse; unmarked notes identical to a parsed one (from older runs) are dropped too, all other notes
+stay. Servings, yield and times are only filled when the recipe has none. The only side effect is the
 creation of units/foods through the Resolver the caller passes in.
 """
 
@@ -23,6 +25,9 @@ if TYPE_CHECKING:
     from .translate import RecipeTranslation, Translation
 
 CAPTION_NOTE_TITLE = "Original-Caption"
+# Marks notes parsed from the caption, so a re-parse can replace them (see docs/adr/0002).
+PARSED_NOTE_MARKER = "aus Caption"
+PARSED_NOTE_SUFFIX = f" ({PARSED_NOTE_MARKER})"
 PLACEHOLDER_INGREDIENTS = {"could not detect ingredients", ""}
 PLACEHOLDER_STEPS = {"could not detect instructions", ""}
 
@@ -58,6 +63,22 @@ def needs_parsing(recipe: dict) -> bool:
     ing_empty = all(_ingredient_text(i) in PLACEHOLDER_INGREDIENTS for i in ings)
     steps_empty = all((s.get("text") or "").strip().lower() in PLACEHOLDER_STEPS for s in steps)
     return ing_empty and steps_empty
+
+
+def parsed_note_title(title: str | None) -> str:
+    """Title of a note parsed from the caption: 'Tipp' -> 'Tipp (aus Caption)', '' -> 'aus Caption'."""
+    title = (title or "").strip()
+    return f"{title}{PARSED_NOTE_SUFFIX}" if title else PARSED_NOTE_MARKER
+
+
+def is_parsed_note(note: dict) -> bool:
+    """True for a note we created from the caption (carries the marker)."""
+    title = note.get("title") or ""
+    return title == PARSED_NOTE_MARKER or title.endswith(PARSED_NOTE_SUFFIX)
+
+
+def _note_key(title: str | None, text: str | None) -> tuple[str, str]:
+    return (title or "").strip(), (text or "").strip()
 
 
 def _source_note_index(notes: list[dict]) -> int | None:
@@ -133,7 +154,8 @@ def build_patch(recipe: dict, parsed: ParsedRecipe, original_caption: str,
     """Build the PATCH payload for Mealie from a parsed caption. With `caption_note`, existing
     Original-Caption notes are dropped (so re-parsing doesn't duplicate them) and one new one is
     appended. Without it, the note the caption came from (the last non-empty one) stays in place,
-    so the caption is never lost; all other Original-Caption notes are dropped."""
+    so the caption is never lost; all other Original-Caption notes are dropped. Notes parsed from the
+    caption replace the marked (and identical unmarked) ones and go before the Original-Caption note."""
     ingredients = build_ingredients(parsed, resolver, view)
 
     steps = [
@@ -143,9 +165,18 @@ def build_patch(recipe: dict, parsed: ParsedRecipe, original_caption: str,
 
     old_notes = recipe.get("notes") or []
     source = None if caption_note else _source_note_index(old_notes)
-    notes = [n for i, n in enumerate(old_notes) if n.get("title") != CAPTION_NOTE_TITLE or i == source]
+    # Unmarked notes identical to a parsed one come from runs before the marker existed.
+    legacy = {_note_key(title, text) for title, text in parsed.notes}
+    notes = [
+        n for i, n in enumerate(old_notes)
+        if i == source or not (
+            n.get("title") == CAPTION_NOTE_TITLE
+            or is_parsed_note(n)
+            or _note_key(n.get("title"), n.get("text")) in legacy
+        )
+    ]
     for title, text in parsed.notes:
-        notes.append({"title": title, "text": text})
+        notes.append({"title": parsed_note_title(title), "text": text})
     if caption_note and original_caption:
         notes.append({"title": CAPTION_NOTE_TITLE, "text": original_caption})
 

@@ -8,6 +8,8 @@ Begriffe dieses Projekts, wie sie in Code, Issues und Tests verwendet werden.
 
 **Original-Caption-Notiz**: die Notiz mit dem Titel `Original-Caption`, in der die ungekürzte Caption gespeichert wird. Beim Neu-Parsen ist sie die Quelle, weil die Beschreibung schon überschrieben ist. Nach jedem Umbau gibt es höchstens eine.
 
+**Caption-Notiz**: eine Notiz, die der Parser aus der Caption gewonnen hat (Tipps, Nährwerte usw.). Ihr Titel trägt die Markierung ` (aus Caption)`, z. B. `Tipp (aus Caption)`; ohne Titel heißt sie nur `aus Caption`. Beim Neu-Parsen werden alle Caption-Notizen ersetzt; Notizen ohne Markierung gehören dem Nutzer (Ausnahme: exakte Duplikate aus Läufen vor der Markierung). Nicht zu verwechseln mit der Original-Caption-Notiz.
+
 ## Übersetzung
 
 **Übersetzung** (`Translation`, `translate.py`): die Übersetzungsdienste MyMemory und LibreTranslate mit ihren Caches und Ausfällen, einmal pro Prozessor (`RecipeProcessor`). Ein Ausfall gilt bis zum nächsten Auftrag (`new_job()`); die Übersetzung wirft nie.
