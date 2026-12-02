@@ -16,7 +16,7 @@ from unittest import mock
 
 from mealie_insta_parser.mealie import MealieClient
 from mealie_insta_parser.pipeline import RecipeProcessor
-from mealie_insta_parser.server import RECIPE, Job, ParserServer
+from mealie_insta_parser.server import Job, JobKind, ParserServer
 from tests.fake_mealie import SAMPLE_CAPTION, FakeMealie, instagram_recipe
 from tests.test_serve import RUN_FLAGS, webhook_body
 
@@ -81,7 +81,7 @@ class TestShutdown(unittest.TestCase):
         stopper = threading.Thread(target=server.stop)
         stopper.start()
         time.sleep(0.1)  # stop has begun, the current job is still running
-        self.assertFalse(server.enqueue(Job(RECIPE, slug="reel-two", source="test")))
+        self.assertFalse(server.enqueue(Job(JobKind.RECIPE, slug="reel-two", source="test")))
         stopper.join()
         self.assertEqual([slug for slug, _ in self.mealie.patches], ["reel-pasta"])
         self.assertIn("reel-two", self.log.getvalue())

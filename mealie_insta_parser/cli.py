@@ -19,7 +19,7 @@ import time
 
 from .caption import better_name, extract_caption, parse_caption
 from .mealie import MealieClient, MealieError, is_instagram
-from .pipeline import UPDATED, SKIPPED, FAILED, RecipeProcessor, format_parsed
+from .pipeline import RecipeProcessor, Status, format_parsed
 from .server import DEFAULT_BULK_DELAY, ParserServer
 
 DEFAULT_PORT = 8080
@@ -71,7 +71,7 @@ def process(client: MealieClient, args: argparse.Namespace) -> tuple[int, int, i
     counts = processor.process_many(candidates)
     processor.save_caches()
     processor.report_usage()
-    return counts[UPDATED], counts[SKIPPED], counts[FAILED]
+    return counts[Status.UPDATED], counts[Status.SKIPPED], counts[Status.FAILED]
 
 
 def cmd_run(args: argparse.Namespace) -> int:

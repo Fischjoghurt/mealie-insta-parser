@@ -32,7 +32,7 @@ python3 -m mealie_insta_parser serve --port 8080 --bulk-delay 10
 
 ## Architecture
 
-Pipeline: `process()` in `cli.py` selects candidates and hands each one to `RecipeProcessor.process()` (`pipeline.py`), which returns a `RecipeResult` (updated / skipped with reason / failed). A processor can be kept alive across many recipes (shared translators and Resolver); `save_caches()` may be called after each one.
+Pipeline: `process()` in `cli.py` selects candidates and hands each one to `RecipeProcessor.process()` (`pipeline.py`), which returns a `RecipeResult`: `status` is a `Status` (updated / skipped / failed), `reason` a `SkipReason` (set only when skipped), `error` the message (set only when failed). A processor can be kept alive across many recipes (shared translators and Resolver); `save_caches()` may be called after each one.
 
 1. **Select** (`mealie.py`): `is_instagram()` checks `orgURL`; `needs_parsing()` is true only when ingredients and steps are all placeholders. `--force` skips that check.
 2. **Caption** (`caption.py`): `extract_caption()` gets the text from `description`. On re-parse, the stored `Original-Caption` note wins, because the description was already overwritten on the first run. `parse_caption()` returns a `ParsedRecipe` (ingredients with optional section titles, steps, notes, servings/times). Pure, heuristic: header matching, ingredient scoring, step detection, promo/hashtag/emoji stripping. `ParsedRecipe.ok` false means the recipe is left untouched.
@@ -50,7 +50,7 @@ Shutdown (`docker stop`: SIGTERM, 10 s grace): stop accepting, finish only the c
 - `POST /reparse` (recipe action, type POST): `content.slug` → one recipe, forced (re-parses from the `Original-Caption` note).
 - `GET /status`: Docker healthcheck.
 
-No auth: the service is only reachable inside the Compose network. To add a route, add `path -> fn(body) -> list[Job]` to `ParserServer.routes` (raise `BadRequest` for 400); for a new job kind, register a handler in `Worker._handlers`. Docker files: `Dockerfile` (`ENTRYPOINT mealie-insta-parser`, `CMD serve`, cache in volume `/cache`), `docker-compose.example.yml`, `.env.example`; operator setup is in README, section „Docker“.
+No auth: the service is only reachable inside the Compose network. To add a route, add `path -> fn(body) -> list[Job]` to `ParserServer.routes` (raise `BadRequest` for 400); for a new job kind, add a `JobKind` member and register its handler in `Worker._handlers`. Docker files: `Dockerfile` (`ENTRYPOINT mealie-insta-parser`, `CMD serve`, cache in volume `/cache`), `docker-compose.example.yml`, `.env.example`; operator setup is in README, section „Docker“.
 
 `MealieClient` is a thin `urllib` wrapper. `Resolver` is built lazily once per run (per job in `serve`, via `RecipeProcessor.reset_resolver()`), and `note_translate` is reset per recipe because it depends on that recipe's language.
 
@@ -60,7 +60,7 @@ Tests use `unittest` only. Translator tests (`test_translate.py`, `test_mymemory
 
 ## Constraints
 
-- Keep the package stdlib-only (`dependencies = []` in `pyproject.toml`).
+- Keep the package stdlib-only (`dependencies = []` in `pyproject.toml`). Minimum Python is 3.11 (`enum.StrEnum`).
 - `.env` holds real credentials and is gitignored.
 
 ## Agent skills
