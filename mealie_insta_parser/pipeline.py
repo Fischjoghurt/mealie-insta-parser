@@ -7,7 +7,6 @@ current within a run; `serve` calls `reset_resolver()` per job to see changes ma
 
 from __future__ import annotations
 
-import argparse
 import os
 import sys
 from dataclasses import dataclass
@@ -17,6 +16,19 @@ from .caption import ParsedRecipe, better_name, extract_caption, parse_caption
 from .ingredients import translate_note
 from .mealie import MealieClient, MealieError, build_patch, needs_parsing
 from .translate import detect_language, translate_recipe
+
+@dataclass(frozen=True)
+class ProcessOptions:
+    """How recipes are processed; the CLI builds this from its flags. `force` is not here:
+    it is decided per call (`process(..., force=...)`)."""
+    dry_run: bool = False  # don't write; simulate unit/food creation
+    verbose: bool = False
+    keep_name: bool = False  # don't replace the recipe name
+    caption_note: bool = True  # store the caption as an Original-Caption note
+    create: bool = True  # create missing units/foods in Mealie
+    translate: bool = True  # use LibreTranslate/MyMemory when configured in the env
+    structure: bool = True  # split ingredients into quantity/unit/food
+
 
 class Status(StrEnum):
     UPDATED = "updated"
@@ -90,19 +102,19 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "ja", "on")
 
 
-def make_libre_translator(args: argparse.Namespace):
+def make_libre_translator(options: ProcessOptions):
     """LibreTranslate client if TRANSLATE_URL is configured, else None."""
     url = os.environ.get("TRANSLATE_URL")
-    if not url or args.no_translate:
+    if not url or not options.translate:
         return None
     from .translate import Translator
     return Translator(url, target=os.environ.get("TRANSLATE_TARGET", "de"),
                       api_key=os.environ.get("TRANSLATE_API_KEY") or None)
 
 
-def make_text_translator(args: argparse.Namespace, libre=None):
+def make_text_translator(options: ProcessOptions, libre=None):
     """MyMemory for steps/name/description if TRANSLATE_STEPS is on; LibreTranslate as fallback."""
-    if args.no_translate or not _env_flag("TRANSLATE_STEPS"):
+    if not options.translate or not _env_flag("TRANSLATE_STEPS"):
         return None
     from .translate import MyMemoryTranslator, TextTranslator
     target = os.environ.get("TRANSLATE_TARGET", "de")
@@ -111,14 +123,13 @@ def make_text_translator(args: argparse.Namespace, libre=None):
 
 
 class RecipeProcessor:
-    """Parses and patches single recipes. `args` carries the run flags (dry_run, force, keep_name,
-    no_caption_note, no_create, no_translate, no_structure, verbose); translators come from the env."""
+    """Parses and patches single recipes according to `options`; translators come from the env."""
 
-    def __init__(self, client: MealieClient, args: argparse.Namespace) -> None:
+    def __init__(self, client: MealieClient, options: ProcessOptions | None = None) -> None:
         self.client = client
-        self.args = args
-        self.libre = make_libre_translator(args)  # one instance: shares its cache between food matching and fallback
-        self.text_translator = make_text_translator(args, self.libre)
+        self.options = options or ProcessOptions()
+        self.libre = make_libre_translator(self.options)  # one instance: shares its cache between food matching and fallback
+        self.text_translator = make_text_translator(self.options, self.libre)
         self._resolver = None
 
     def reset_resolver(self) -> None:
@@ -127,21 +138,22 @@ class RecipeProcessor:
         self._resolver = None
 
     def _get_resolver(self):
-        if self._resolver is None and not self.args.no_structure:
-            self._resolver = self.client.resolver(dry_run=self.args.dry_run, create=not self.args.no_create)
+        if self._resolver is None and self.options.structure:
+            self._resolver = self.client.resolver(dry_run=self.options.dry_run, create=self.options.create)
         return self._resolver
 
-    def process(self, recipe: dict | str, force: bool | None = None) -> RecipeResult:
-        """Process one recipe (slug, list summary or full recipe). `force` defaults to args.force.
+    def process(self, recipe: dict | str, force: bool = False) -> RecipeResult:
+        """Process one recipe (slug, list summary or full recipe). `force` also re-parses recipes
+        that already have ingredients/steps.
         Mealie errors become a FAILED result; other exceptions propagate."""
         slug = recipe if isinstance(recipe, str) else recipe["slug"]
         try:
-            return self._process(slug, recipe, self.args.force if force is None else force)
+            return self._process(slug, recipe, force)
         except MealieError as e:
             print(f"✗ {slug}: {e}", file=sys.stderr)
             return RecipeResult(slug, Status.FAILED, error=str(e))
 
-    def process_many(self, recipes, force: bool | None = None, stop=None) -> dict[Status, int]:
+    def process_many(self, recipes, force: bool = False, stop=None) -> dict[Status, int]:
         """Process recipes one after another; returns counts per status. `stop()` returning true
         ends the loop early (between recipes)."""
         counts = {status: 0 for status in Status}
@@ -152,11 +164,11 @@ class RecipeProcessor:
         return counts
 
     def _process(self, slug: str, recipe: dict | str, force: bool) -> RecipeResult:
-        args = self.args
+        opts = self.options
         if isinstance(recipe, str) or "recipeIngredient" not in recipe:
             recipe = self.client.get_recipe(slug)
         if not force and not needs_parsing(recipe):
-            if args.verbose:
+            if opts.verbose:
                 print(f"= {slug}: hat bereits Zutaten/Schritte, übersprungen")
             return RecipeResult(slug, Status.SKIPPED, SkipReason.ALREADY_PARSED)
 
@@ -174,7 +186,7 @@ class RecipeProcessor:
             print(f"! {slug}: keine Zutaten erkannt, nicht verändert")
             return RecipeResult(slug, Status.SKIPPED, SkipReason.NO_INGREDIENTS)
 
-        new_name = None if args.keep_name else better_name(recipe.get("name"), caption)
+        new_name = None if opts.keep_name else better_name(recipe.get("name"), caption)
         lang = detect_language(caption)
         text_translator = self.text_translator
         translated_info = ""
@@ -190,22 +202,22 @@ class RecipeProcessor:
         if resolver:
             # LibreTranslate only for English recipes: food matching ("chickpeas" -> "Kichererbse") and
             # notes ("to taste" -> "nach Geschmack"). A German line must not come back as "Fakultatives".
-            english = lang == "en" and not args.no_translate
+            english = lang == "en" and opts.translate
             libre = self.libre if english else None
             resolver.translate = libre
             resolver.note_translate = (lambda note: translate_note(note, libre)) if english else None
         payload = build_patch(recipe_for_patch, parsed, caption, new_name,
-                              keep_caption=not args.no_caption_note, resolver=resolver)
+                              keep_caption=opts.caption_note, resolver=resolver)
 
-        print(f"{'~' if args.dry_run else '✓'} {slug}: {len(payload['recipeIngredient'])} Zutaten, "
+        print(f"{'~' if opts.dry_run else '✓'} {slug}: {len(payload['recipeIngredient'])} Zutaten, "
               f"{len(parsed.steps)} Schritte{translated_info}")
         for orig, german in resolver.translated if resolver else []:
             print(f"  übersetzt: {orig} → {german}")
         if resolver:
             resolver.translated.clear()
-        if args.dry_run or args.verbose:
+        if opts.dry_run or opts.verbose:
             print("  " + format_parsed(parsed, new_name, payload["recipeIngredient"]).replace("\n", "\n  "))
-        if not args.dry_run:
+        if not opts.dry_run:
             self.client.patch_recipe(slug, payload)
         return RecipeResult(slug, Status.UPDATED, ingredients=len(payload["recipeIngredient"]),
                             steps=len(parsed.steps), translated=bool(translated_info))

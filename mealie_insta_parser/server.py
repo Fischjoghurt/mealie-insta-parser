@@ -143,7 +143,7 @@ class Worker:
             return
         result = self.processor.process(recipe, force=job.force)
         # The processor already printed the outcome line, except for this silent skip
-        if result.reason is SkipReason.ALREADY_PARSED and not self.processor.args.verbose:
+        if result.reason is SkipReason.ALREADY_PARSED and not self.processor.options.verbose:
             log(f"= {slug}: hat bereits Zutaten/Schritte, übersprungen")
 
     def _run_all(self, job: Job) -> None:

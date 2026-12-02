@@ -32,7 +32,7 @@ python3 -m mealie_insta_parser serve --port 8080 --bulk-delay 10
 
 ## Architecture
 
-Pipeline: `process()` in `cli.py` selects candidates and hands each one to `RecipeProcessor.process()` (`pipeline.py`), which returns a `RecipeResult`: `status` is a `Status` (updated / skipped / failed), `reason` a `SkipReason` (set only when skipped), `error` the message (set only when failed). A processor can be kept alive across many recipes (shared translators and Resolver); `save_caches()` may be called after each one.
+Pipeline: `process()` in `cli.py` selects candidates and hands each one to `RecipeProcessor.process()` (`pipeline.py`). The processor gets a frozen `ProcessOptions` (built from the flags by `cli._options()`; `pipeline.py` knows nothing of argparse); `force` is not an option but an argument per call. `RecipeProcessor.process()` returns a `RecipeResult`: `status` is a `Status` (updated / skipped / failed), `reason` a `SkipReason` (set only when skipped), `error` the message (set only when failed). A processor can be kept alive across many recipes (shared translators and Resolver); `save_caches()` may be called after each one.
 
 1. **Select** (`mealie.py`): `is_instagram()` checks `orgURL`; `needs_parsing()` is true only when ingredients and steps are all placeholders. `--force` skips that check.
 2. **Caption** (`caption.py`): `extract_caption()` gets the text from `description`. On re-parse, the stored `Original-Caption` note wins, because the description was already overwritten on the first run. `parse_caption()` returns a `ParsedRecipe` (ingredients with optional section titles, steps, notes, servings/times). Pure, heuristic: header matching, ingredient scoring, step detection, promo/hashtag/emoji stripping. `ParsedRecipe.ok` false means the recipe is left untouched.
@@ -46,7 +46,7 @@ Pipeline: `process()` in `cli.py` selects candidates and hands each one to `Reci
 
 Shutdown (`docker stop`: SIGTERM, 10 s grace): stop accepting, finish only the current job (the bulk delay and a running bulk pass are cut short), log and drop queued jobs, save caches. Jobs arriving after shutdown began are dropped with a log line and answered 503. A second SIGTERM is ignored.
 
-- `POST /webhook` (notifier, Apprise `json://`): only `recipe_created` is acted on; every other event is ignored, as a loop guard against the `recipe_updated` our own PATCH triggers. With `document_data.recipe_slug` → one recipe, unforced. Without a slug (bulk import) → an `ALL` job that waits `--bulk-delay` seconds, then processes all unparsed Instagram recipes (always unforced, even under `serve --force`).
+- `POST /webhook` (notifier, Apprise `json://`): only `recipe_created` is acted on; every other event is ignored, as a loop guard against the `recipe_updated` our own PATCH triggers. With `document_data.recipe_slug` → one recipe, unforced. Without a slug (bulk import) → an `ALL` job that waits `--bulk-delay` seconds, then processes all unparsed Instagram recipes (always unforced). `serve` accepts `--force` only for old setups (hidden, no effect): every job decides `force` itself.
 - `POST /reparse` (recipe action, type POST): `content.slug` → one recipe, forced (re-parses from the `Original-Caption` note).
 - `GET /status`: Docker healthcheck.
 

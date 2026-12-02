@@ -19,7 +19,7 @@ import time
 
 from .caption import better_name, extract_caption, parse_caption
 from .mealie import MealieClient, MealieError, is_instagram
-from .pipeline import RecipeProcessor, Status, format_parsed
+from .pipeline import ProcessOptions, RecipeProcessor, Status, format_parsed
 from .server import DEFAULT_BULK_DELAY, ParserServer
 
 DEFAULT_PORT = 8080
@@ -60,15 +60,23 @@ def _client(args: argparse.Namespace) -> MealieClient:
     return MealieClient(url, token)
 
 
-def process(client: MealieClient, args: argparse.Namespace) -> tuple[int, int, int]:
-    """Returns (updated, skipped, failed)."""
-    if args.slug:
-        candidates = [client.get_recipe(s) for s in args.slug]
+def _options(args: argparse.Namespace) -> ProcessOptions:
+    """Map the run flags to ProcessOptions (the `--no-*` flags become positive fields)."""
+    return ProcessOptions(dry_run=args.dry_run, verbose=args.verbose, keep_name=args.keep_name,
+                          caption_note=not args.no_caption_note, create=not args.no_create,
+                          translate=not args.no_translate, structure=not args.no_structure)
+
+
+def process(client: MealieClient, options: ProcessOptions, slugs: list[str] | None = None,
+            force: bool = False) -> tuple[int, int, int]:
+    """Process the given slugs, or all Instagram recipes. Returns (updated, skipped, failed)."""
+    if slugs:
+        candidates = [client.get_recipe(s) for s in slugs]
     else:
         candidates = [r for r in client.iter_recipes() if is_instagram(r)]
 
-    processor = RecipeProcessor(client, args)
-    counts = processor.process_many(candidates)
+    processor = RecipeProcessor(client, options)
+    counts = processor.process_many(candidates, force=force)
     processor.save_caches()
     processor.report_usage()
     return counts[Status.UPDATED], counts[Status.SKIPPED], counts[Status.FAILED]
@@ -77,7 +85,7 @@ def process(client: MealieClient, args: argparse.Namespace) -> tuple[int, int, i
 def cmd_run(args: argparse.Namespace) -> int:
     client = _client(args)
     try:
-        u, s, f = process(client, args)
+        u, s, f = process(client, _options(args), slugs=args.slug, force=args.force)
     except MealieError as e:
         print(f"Fehler: {e}", file=sys.stderr)
         return 2
@@ -88,11 +96,11 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_watch(args: argparse.Namespace) -> int:
     client = _client(args)
-    args.slug = None
+    options = _options(args)
     print(f"Prüfe alle {args.interval}s auf neue Instagram-Rezepte …", flush=True)
     while True:
         try:
-            u, _, f = process(client, args)
+            u, _, f = process(client, options, force=args.force)
             if u or f:
                 print(f"{u} aktualisiert, {f} fehlgeschlagen", flush=True)
         except MealieError as e:
@@ -104,14 +112,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
     import signal
 
     client = _client(args)  # also loads .env, so PORT may come from there
-    args.slug = None
     port = args.port
     if port is None:
         try:
             port = int(os.environ.get("PORT") or DEFAULT_PORT)
         except ValueError:
             sys.exit(f"PORT ist keine gültige Portnummer: {os.environ['PORT']!r}")
-    server = ParserServer(RecipeProcessor(client, args), host=args.host, port=port,
+    server = ParserServer(RecipeProcessor(client, _options(args)), host=args.host, port=port,
                           bulk_delay=args.bulk_delay)
 
     def on_sigterm(signum, frame):  # docker stop sends SIGTERM; shut down cleanly
@@ -125,7 +132,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mealie-insta-parser", description="Parst Instagram-Captions in Mealie zu Zutaten und Schritten.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -138,7 +145,6 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--url", help="Mealie-URL (oder MEALIE_URL)")
         sp.add_argument("--token", help="API-Token (oder MEALIE_TOKEN)")
         sp.add_argument("--dry-run", action="store_true", help="nichts schreiben, nur anzeigen")
-        sp.add_argument("--force", action="store_true", help="auch Rezepte mit vorhandenen Zutaten neu parsen")
         sp.add_argument("--keep-name", action="store_true", help="Rezeptnamen nicht ändern")
         sp.add_argument("--no-caption-note", action="store_true", help="Original-Caption nicht als Notiz speichern")
         sp.add_argument("--no-create", action="store_true",
@@ -149,25 +155,36 @@ def main(argv: list[str] | None = None) -> int:
                         help="Zutaten nur als Freitext speichern, ohne Menge/Einheit/Lebensmittel")
         sp.add_argument("-v", "--verbose", action="store_true")
 
+    def force(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--force", action="store_true", help="auch Rezepte mit vorhandenen Zutaten neu parsen")
+
     pr = sub.add_parser("run", help="Instagram-Rezepte in Mealie einmalig verarbeiten")
     common(pr)
+    force(pr)
     pr.add_argument("--slug", action="append", help="nur dieses Rezept (mehrfach möglich)")
     pr.set_defaults(func=cmd_run)
 
     pw = sub.add_parser("watch", help="regelmäßig neue Instagram-Rezepte verarbeiten")
     common(pw)
+    force(pw)
     pw.add_argument("--interval", type=int, default=300)
     pw.set_defaults(func=cmd_watch)
 
     ps = sub.add_parser("serve", help="HTTP-Dienst für Mealie-Benachrichtigungen (Webhook)")
     common(ps)
+    # Accepted for old compose files, but without effect: every serve job decides force itself
+    ps.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
     ps.add_argument("--host", default="0.0.0.0", help="Adresse (Standard: 0.0.0.0)")
     ps.add_argument("--port", type=int, default=None, help=f"Port (Standard: PORT oder {DEFAULT_PORT})")
     ps.add_argument("--bulk-delay", type=float, default=DEFAULT_BULK_DELAY,
                     help=f"Wartezeit in s vor dem Durchlauf nach einem Massenimport (Standard: {DEFAULT_BULK_DELAY:g})")
     ps.set_defaults(func=cmd_serve)
 
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     return args.func(args)
 
 
