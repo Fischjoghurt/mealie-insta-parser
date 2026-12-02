@@ -155,6 +155,29 @@ Cook the rice for 15 minutes.
 Add the oil and serve."""
 
 
+# the zorblax line matches "Zauberpulver" via translation; "rice" is unknown and must be created
+MATCH_THEN_CREATE_CAPTION = """Zorblax rice
+
+Ingredients:
+- 2 tbsp frobnicated zorblax
+- 1 cup rice
+
+Instructions:
+Cook the rice for 15 minutes.
+Stir in the zorblax and serve."""
+
+# only foods Mealie already knows: nothing is created
+KNOWN_FOODS_CAPTION = """Magic powder shot
+
+Ingredients:
+- 1 tbsp Zauberpulver
+- 2 tbsp Zauberpulver
+
+Instructions:
+Mix the powder with the water.
+Drink it all at once."""
+
+
 class TestProcessorWithInjectedTranslation(unittest.TestCase):
     """A `Translation` with fake adapters is passed in; no environment variables are involved."""
 
@@ -199,12 +222,16 @@ class TestProcessorWithInjectedTranslation(unittest.TestCase):
         self.assertEqual((len(self.mymemory.calls), len(self.libre.calls)), (mm_calls, libre_calls))
 
     def test_failed_recipe_leaves_no_stale_translation_lines(self):
-        self.mealie.fail("reel-en")
-        failed, _ = self.process(instagram_recipe("reel-en", ENGLISH_CAPTION))  # full recipe: only the PATCH fails
+        # The translated food matches first, then creating the next (unknown) food fails, i.e. the
+        # recipe fails between recording the match and printing it.
+        self.mealie.fail_creation("/api/foods")
+        failed, _ = self.process(instagram_recipe("reel-en", MATCH_THEN_CREATE_CAPTION))
         self.assertEqual(failed.status, Status.FAILED)
-        self.assertIn("2 tbsp frobnicated zorblax", self.libre.calls)  # matched, then the PATCH failed
+        self.assertIn("2 tbsp frobnicated zorblax", self.libre.calls)
+        self.assertEqual(self.mealie.patches, [])
 
-        result, out = self.process("reel-en-2")
+        self.mealie.add_recipe(instagram_recipe("reel-known", KNOWN_FOODS_CAPTION))
+        result, out = self.process("reel-known")
         self.assertEqual(result.status, Status.UPDATED)
         self.assertNotIn("zorblax", out)
 

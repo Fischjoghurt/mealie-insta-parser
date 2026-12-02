@@ -78,6 +78,7 @@ class FakeMealie:
         self._units: list[dict] = [copy.deepcopy(u) for u in units]
         self._foods: list[dict] = [copy.deepcopy(f) for f in foods]
         self._failing: dict[str, int] = {}
+        self._failing_creation: dict[str, int] = {}  # "/api/units" or "/api/foods" -> status
         self._slow: dict[str, float] = {}
         self._patches: list[tuple[str, dict]] = []
         self._posts: list[tuple[str, dict]] = []
@@ -114,6 +115,11 @@ class FakeMealie:
         """Every request on /api/recipes/<slug> answers with this status."""
         with self._lock:
             self._failing[slug] = status
+
+    def fail_creation(self, path: str = "/api/foods", status: int = 500) -> None:
+        """Every POST on `path` ("/api/units" or "/api/foods") answers with this status."""
+        with self._lock:
+            self._failing_creation[path] = status
 
     def slow(self, slug: str, seconds: float) -> None:
         """Every request on /api/recipes/<slug> is answered only after `seconds`."""
@@ -179,6 +185,8 @@ class FakeMealie:
                 items = self._units if path == "/api/units" else self._foods
                 if method == "GET":
                     return 200, {"items": copy.deepcopy(items)}
+                if method == "POST" and path in self._failing_creation:
+                    return self._failing_creation[path], {"detail": "Internal Server Error"}
                 if method == "POST":
                     self._posts.append((path, copy.deepcopy(body)))
                     created = {"id": str(uuid.uuid4()), **body}
