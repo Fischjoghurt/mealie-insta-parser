@@ -79,6 +79,34 @@ Save this for later! #healthy"""
 
 
 class TestRealWorld(unittest.TestCase):
+    def test_usage_note_without_amount(self):
+        cap = "Zutaten\n200 g Mehl\nÖl, zum Braten\nSalz, nach Geschmack\n\nZubereitung\nMehl mit Öl verrühren und braten."
+        r = parse_caption(cap)
+        self.assertEqual(texts(r.ingredients), ["200 g Mehl", "Öl, zum Braten", "Salz, nach Geschmack"])
+        self.assertEqual(len(r.steps), 1)
+
+    def test_unicode_line_separators(self):
+        # Instagram sometimes joins list lines with U+2028 instead of "\n".
+        cap = (
+            "Garlic Tofu Sandwich\n\nIngredients\n\n"
+            "For the Tofu:\u20281 block tofu, pressed\u20281 cup all-purpose flour\u2028Salt, to taste\n"
+            "For the Sandwich:\u2028Burger buns\u2028Pickles\n\n"
+            "Instructions\n\nPress the tofu and cut it into pieces.\n\n"
+            "Save the cut-off tofu pieces for other recipes.\n\n"
+            "Fry the tofu until golden.\n\nSave this for later!"
+        )
+        r = parse_caption(cap)
+        self.assertEqual(texts(r.ingredients), [
+            "1 block tofu, pressed", "1 cup all-purpose flour", "Salt, to taste", "Burger buns", "Pickles",
+        ])
+        self.assertEqual(r.ingredients[0].title, "For the Tofu")
+        self.assertEqual(r.ingredients[3].title, "For the Sandwich")
+        self.assertEqual(texts(r.steps), [
+            "Press the tofu and cut it into pieces.",
+            "Save the cut-off tofu pieces for other recipes.",
+            "Fry the tofu until golden.",
+        ])
+
     def test_comma_descriptors_and_nutrition(self):
         cap = """Rezept 60/100 - Knusprige Bowl 🥔🌱
 
