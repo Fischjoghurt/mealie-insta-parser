@@ -103,6 +103,17 @@ class TestResolver(unittest.TestCase):
         self.assertEqual(got, (400, "Gramm", "Sojaskyr", ""))
         self.assertEqual(created, ["Sojaskyr"])
 
+    def test_parenthesised_prefix_becomes_note(self):
+        # "(Mandel-)Kochcreme" = Mandelkochcreme or plain Kochcreme: base food, prefix in the note
+        for text, expected in {
+            "200 ml (Mandel-)Kochcreme": (200, "Milliliter", "Kochcreme", "Mandel"),
+            "1 Dose (Kokos-)Sahne": (1, "Dose", "Sahne", "Kokos"),
+        }.items():
+            got, created = resolve(text)
+            with self.subTest(text=text):
+                self.assertEqual(got, expected)
+                self.assertNotIn("MlKochcreme", created)
+
     def test_leading_optional_stays_in_note(self):
         # LibreTranslate turns the whole line into "Fakultatives Senf"; that must not be needed
         r = Resolver(UNITS, FOODS, translate=lambda text: text.replace("Optional", "Fakultatives"))

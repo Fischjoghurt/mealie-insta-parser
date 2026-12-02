@@ -170,10 +170,11 @@ def parse_ingredient(text: str) -> ParsedIngredient:
     p = ParsedIngredient(original=text)
     s = text.strip()
 
-    # notes in parentheses: "Kartoffeln (Drillinge)"
+    # notes in parentheses: "Kartoffeln (Drillinge)"; a prefix like "(Mandel-)Kochcreme" means
+    # "Mandelkochcreme or Kochcreme": note "Mandel", and keep the space so "ml" stays apart
     for m in re.findall(r"\(([^)]*)\)", s):
-        p.note_parts.append(m.strip())
-    s = re.sub(r"\s*\([^)]*\)", "", s).strip()
+        p.note_parts.append(re.sub(r"(?<=\w)-$", "", m.strip()))
+    s = re.sub(r"\s+", " ", re.sub(r"\s*\([^)]*\)\s*", " ", s)).strip()
 
     # descriptor after the first comma: "Paprikapulver, edelsüß"
     cm = re.search(r",(?!\d)", s)  # not the decimal comma in "0,5 l"
