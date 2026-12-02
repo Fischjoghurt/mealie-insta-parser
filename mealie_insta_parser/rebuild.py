@@ -2,9 +2,9 @@
 
 `rebuild_recipe()` decides whether a recipe is processed and builds the PATCH payload. All rules
 about the Original-Caption note live here: the note wins over the description (the description was
-already replaced on the first run), old notes are dropped and exactly one new one is appended.
-With `caption_note=False` no new note is created; the note the caption came from (the last non-empty
-one) stays at its position and all other Original-Caption notes are dropped.
+already replaced on the first run). With `caption_note`, all old Original-Caption notes are dropped
+and exactly one new one is appended; without it, no new note is created: the note the caption came
+from (the last non-empty one) stays at its position and all other Original-Caption notes are dropped.
 Servings, yield and times are only filled when the recipe has none. The only side effect is the
 creation of units/foods through the Resolver the caller passes in.
 """
