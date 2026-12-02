@@ -37,7 +37,11 @@ Lebensmittel deiner Mealie-Instanz abgeglichen:
 | `Salz und Pfeffer` | | | Salz / Pfeffer (zwei Zutaten) | |
 
 - Lebensmittel werden über Name, Plural und Aliase gefunden, auch im Singular und ohne Adjektive davor.
-- Englische Einheiten (tbsp, cup, can …) und gängige englische Lebensmittel werden auf deutsche abgebildet.
+- Englische Einheiten (tbsp, cup, can …) werden auf deutsche abgebildet, bei englischen Rezepten auch
+  gängige englische Lebensmittel (eingebautes Wörterbuch, z. B. „olive oil“ → „Olivenöl“). Bei deutschen
+  Rezepten, bei unklarer Sprache und mit `--no-translate` wird das Wörterbuch nicht benutzt: „2 Paprika“
+  bleibt dann Paprika und wird nicht zu Paprikapulver. Soll z. B. „Pasta“ auf „Nudeln“ zeigen, in Mealie
+  einen Alias anlegen.
 - Fehlende Lebensmittel/Einheiten werden in Mealie **angelegt**. Mit `--no-create` passiert das nicht,
   unbekannte Lebensmittel bleiben dann als Notiz stehen. `--no-structure` speichert nur Freitext.
 

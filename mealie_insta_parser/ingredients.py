@@ -86,52 +86,6 @@ DESCRIPTORS = {
     "roughly", "thinly", "freshly", "plain", "unsalted", "salted",
 }
 
-# Common English ingredient names -> German Mealie food names (used when the English name is unknown)
-EN_DE_FOODS = {
-    "oil": "Öl", "olive oil": "Olivenöl", "vegetable oil": "Pflanzenöl", "sunflower oil": "Sonnenblumenöl",
-    "sesame oil": "Sesamöl", "chili oil": "Chili-Öl", "coconut oil": "Kokosöl", "butter": "Butter",
-    "salt": "Salz", "pepper": "Pfeffer", "black pepper": "Pfeffer", "sugar": "Zucker",
-    "brown sugar": "Brauner Zucker", "powdered sugar": "Puderzucker", "icing sugar": "Puderzucker",
-    "honey": "Honig", "maple syrup": "Ahornsirup", "flour": "Mehl", "all-purpose flour": "Mehl",
-    "baking powder": "Backpulver", "baking soda": "Natron", "yeast": "Hefe", "egg": "Ei",
-    "milk": "Milch", "cream": "Sahne", "heavy cream": "Sahne", "whipping cream": "Sahne",
-    "sour cream": "Saure Sahne", "cream cheese": "Frischkäse", "yogurt": "Joghurt", "yoghurt": "Joghurt",
-    "greek yogurt": "Griechischer Joghurt", "cheese": "Käse", "parmesan": "Parmesan",
-    "mozzarella": "Mozzarella", "feta": "Feta", "onion": "Zwiebel", "red onion": "Rote Zwiebel",
-    "spring onion": "Frühlingszwiebel", "green onion": "Frühlingszwiebel", "shallot": "Schalotte",
-    "garlic": "Knoblauch", "garlic clove": "Knoblauchzehe", "garlic powder": "Knoblauchpulver",
-    "onion powder": "Zwiebelpulver", "paprika": "Paprikapulver", "smoked paprika": "Geräuchertes Paprikapulver",
-    "chili flakes": "Chiliflocken", "red pepper flakes": "Chiliflocken", "cumin": "Kreuzkümmel",
-    "cinnamon": "Zimt", "nutmeg": "Muskatnuss", "oregano": "Oregano", "thyme": "Thymian",
-    "rosemary": "Rosmarin", "basil": "Basilikum", "parsley": "Petersilie", "cilantro": "Koriander",
-    "coriander": "Koriander", "dill": "Dill", "chives": "Schnittlauch", "mint": "Minze",
-    "tomato": "Tomate", "cherry tomato": "Kirschtomate", "tomato paste": "Tomatenmark",
-    "canned tomatoes": "Dosentomaten", "potato": "Kartoffel", "sweet potato": "Süßkartoffel",
-    "carrot": "Karotte", "bell pepper": "Paprika", "zucchini": "Zucchini", "cucumber": "Gurke",
-    "spinach": "Spinat", "broccoli": "Brokkoli", "mushroom": "Champignon", "lemon": "Zitrone",
-    "lemon juice": "Zitronensaft", "lime": "Limette", "lime juice": "Limettensaft",
-    "avocado": "Avocado", "banana": "Banane", "apple": "Apfel", "rice": "Reis", "pasta": "Nudeln",
-    "spaghetti": "Spaghetti", "noodles": "Nudeln", "oats": "Haferflocken", "rolled oats": "Haferflocken",
-    "chickpeas": "Kichererbse", "chickpea": "Kichererbse", "beans": "Bohnen", "lentils": "Linsen",
-    "chicken breast": "Hähnchenbrust", "chicken": "Hähnchen", "ground beef": "Rinderhackfleisch",
-    "minced meat": "Hackfleisch", "bacon": "Speck", "water": "Wasser", "soy sauce": "Sojasauce",
-    "vinegar": "Essig", "mustard": "Senf", "ketchup": "Ketchup", "mayonnaise": "Mayonnaise",
-    "broth": "Brühe", "stock": "Brühe", "vegetable broth": "Gemüsebrühe", "chicken broth": "Hühnerbrühe",
-    "vanilla extract": "Vanilleextrakt", "cocoa powder": "Kakaopulver", "chocolate": "Schokolade",
-    "dark chocolate": "Zartbitterschokolade", "nuts": "Nüsse", "walnuts": "Walnüsse", "almonds": "Mandeln",
-    "peanut butter": "Erdnussbutter", "tofu": "Tofu", "ginger": "Ingwer", "breadcrumbs": "Paniermehl",
-    "chicken stock": "Hühnerbrühe", "vegetable stock": "Gemüsebrühe", "beef stock": "Rinderbrühe",
-    "beef broth": "Rinderbrühe", "celery": "Staudensellerie", "scallion": "Frühlingszwiebel",
-    "rice vinegar": "Reisessig", "apple cider vinegar": "Apfelessig", "balsamic vinegar": "Balsamico",
-    "cabbage": "Weißkohl", "red cabbage": "Rotkohl", "ground pork": "Schweinehackfleisch",
-    "sesame seeds": "Sesam", "sesame": "Sesam", "fish sauce": "Fischsauce", "oyster sauce": "Austernsauce",
-    "cornstarch": "Speisestärke", "corn starch": "Speisestärke", "leek": "Lauch", "eggplant": "Aubergine",
-    "aubergine": "Aubergine", "pumpkin": "Kürbis", "corn": "Mais", "peas": "Erbsen", "kidney beans": "Kidneybohnen",
-    "black beans": "Schwarze Bohnen", "coconut milk": "Kokosmilch", "lemon zest": "Zitronenabrieb",
-    "salmon": "Lachs", "shrimp": "Garnelen", "prawns": "Garnelen", "tuna": "Thunfisch", "ham": "Schinken",
-    "jalapeno": "Jalapeño", "cherry tomatoes": "Kirschtomate", "sweet corn": "Mais", "sriracha": "Sriracha",
-}
-
 _FRAC = {"½": 0.5, "⅓": 1 / 3, "⅔": 2 / 3, "¼": 0.25, "¾": 0.75, "⅕": 0.2, "⅛": 0.125, "⅜": 0.375, "⅝": 0.625, "⅞": 0.875}
 _NUM_RE = re.compile(
     r"^(?P<num>(?:\d+\s+\d+/\d+)|(?:\d+/\d+)|(?:\d+(?:[.,]\d+)?\s*[½⅓⅔¼¾⅕⅛⅜⅝⅞]?)|[½⅓⅔¼¾⅕⅛⅜⅝⅞])"
@@ -388,11 +342,12 @@ class Resolver:
         f, extra = self._match_existing(words)
         if f:
             return f, extra
-        # 1b) English name of a common food -> German food in Mealie
-        german = EN_DE_FOODS.get(" ".join(w.lower() for w in words if w.lower() not in DESCRIPTORS))
-        if not german:
-            for cand in _singular_candidates(" ".join(w.lower() for w in words if w.lower() not in DESCRIPTORS)):
-                german = german or EN_DE_FOODS.get(cand)
+        # 1b) English name of a common food -> German food (built-in dictionary, English recipes only;
+        # the view decides). Only the end of the phrase is singularised: "red onions" -> "red onion".
+        german = None
+        if view is not None:
+            phrase = " ".join(w.lower() for w in words if w.lower() not in DESCRIPTORS)
+            german = next(filter(None, map(view.dictionary_food, _singular_candidates(phrase))), None)
         if german:
             dropped = [w for w in words if w.lower() in DESCRIPTORS]
             f = self._lookup_food(german)

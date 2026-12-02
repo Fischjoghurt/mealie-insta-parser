@@ -245,6 +245,55 @@ def detect_language(text: str) -> str | None:
 # Ingredient notes: English -> German (glossary first, translator only for the rest)
 # --------------------------------------------------------------------------
 
+# Common English ingredient names -> German Mealie food names, for English recipes only
+# (RecipeTranslation.dictionary_food). Never for German ones: there "Paprika" is the vegetable,
+# not "Paprikapulver", and "Pasta" stays "Pasta" (map it with an alias in Mealie).
+EN_DE_FOODS = {
+    "oil": "Öl", "olive oil": "Olivenöl", "vegetable oil": "Pflanzenöl", "sunflower oil": "Sonnenblumenöl",
+    "sesame oil": "Sesamöl", "chili oil": "Chili-Öl", "coconut oil": "Kokosöl", "butter": "Butter",
+    "salt": "Salz", "pepper": "Pfeffer", "black pepper": "Pfeffer", "sugar": "Zucker",
+    "brown sugar": "Brauner Zucker", "powdered sugar": "Puderzucker", "icing sugar": "Puderzucker",
+    "honey": "Honig", "maple syrup": "Ahornsirup", "flour": "Mehl", "all-purpose flour": "Mehl",
+    "baking powder": "Backpulver", "baking soda": "Natron", "yeast": "Hefe", "egg": "Ei",
+    "milk": "Milch", "cream": "Sahne", "heavy cream": "Sahne", "whipping cream": "Sahne",
+    "sour cream": "Saure Sahne", "cream cheese": "Frischkäse", "yogurt": "Joghurt", "yoghurt": "Joghurt",
+    "greek yogurt": "Griechischer Joghurt", "cheese": "Käse", "parmesan": "Parmesan",
+    "mozzarella": "Mozzarella", "feta": "Feta", "onion": "Zwiebel", "red onion": "Rote Zwiebel",
+    "spring onion": "Frühlingszwiebel", "green onion": "Frühlingszwiebel", "shallot": "Schalotte",
+    "garlic": "Knoblauch", "garlic clove": "Knoblauchzehe", "garlic powder": "Knoblauchpulver",
+    "onion powder": "Zwiebelpulver", "paprika": "Paprikapulver", "smoked paprika": "Geräuchertes Paprikapulver",
+    "chili flakes": "Chiliflocken", "red pepper flakes": "Chiliflocken", "cumin": "Kreuzkümmel",
+    "cinnamon": "Zimt", "nutmeg": "Muskatnuss", "oregano": "Oregano", "thyme": "Thymian",
+    "rosemary": "Rosmarin", "basil": "Basilikum", "parsley": "Petersilie", "cilantro": "Koriander",
+    "coriander": "Koriander", "dill": "Dill", "chives": "Schnittlauch", "mint": "Minze",
+    "tomato": "Tomate", "cherry tomato": "Kirschtomate", "tomato paste": "Tomatenmark",
+    "canned tomatoes": "Dosentomaten", "potato": "Kartoffel", "sweet potato": "Süßkartoffel",
+    "carrot": "Karotte", "bell pepper": "Paprika", "zucchini": "Zucchini", "cucumber": "Gurke",
+    "spinach": "Spinat", "broccoli": "Brokkoli", "mushroom": "Champignon", "lemon": "Zitrone",
+    "lemon juice": "Zitronensaft", "lime": "Limette", "lime juice": "Limettensaft",
+    "avocado": "Avocado", "banana": "Banane", "apple": "Apfel", "rice": "Reis", "pasta": "Nudeln",
+    "spaghetti": "Spaghetti", "noodles": "Nudeln", "oats": "Haferflocken", "rolled oats": "Haferflocken",
+    "chickpeas": "Kichererbse", "chickpea": "Kichererbse", "beans": "Bohnen", "lentils": "Linsen",
+    "chicken breast": "Hähnchenbrust", "chicken": "Hähnchen", "ground beef": "Rinderhackfleisch",
+    "minced meat": "Hackfleisch", "bacon": "Speck", "water": "Wasser", "soy sauce": "Sojasauce",
+    "vinegar": "Essig", "mustard": "Senf", "ketchup": "Ketchup", "mayonnaise": "Mayonnaise",
+    "broth": "Brühe", "stock": "Brühe", "vegetable broth": "Gemüsebrühe", "chicken broth": "Hühnerbrühe",
+    "vanilla extract": "Vanilleextrakt", "cocoa powder": "Kakaopulver", "chocolate": "Schokolade",
+    "dark chocolate": "Zartbitterschokolade", "nuts": "Nüsse", "walnuts": "Walnüsse", "almonds": "Mandeln",
+    "peanut butter": "Erdnussbutter", "tofu": "Tofu", "ginger": "Ingwer", "breadcrumbs": "Paniermehl",
+    "chicken stock": "Hühnerbrühe", "vegetable stock": "Gemüsebrühe", "beef stock": "Rinderbrühe",
+    "beef broth": "Rinderbrühe", "celery": "Staudensellerie", "scallion": "Frühlingszwiebel",
+    "rice vinegar": "Reisessig", "apple cider vinegar": "Apfelessig", "balsamic vinegar": "Balsamico",
+    "cabbage": "Weißkohl", "red cabbage": "Rotkohl", "ground pork": "Schweinehackfleisch",
+    "sesame seeds": "Sesam", "sesame": "Sesam", "fish sauce": "Fischsauce", "oyster sauce": "Austernsauce",
+    "cornstarch": "Speisestärke", "corn starch": "Speisestärke", "leek": "Lauch", "eggplant": "Aubergine",
+    "aubergine": "Aubergine", "pumpkin": "Kürbis", "corn": "Mais", "peas": "Erbsen", "kidney beans": "Kidneybohnen",
+    "black beans": "Schwarze Bohnen", "coconut milk": "Kokosmilch", "lemon zest": "Zitronenabrieb",
+    "salmon": "Lachs", "shrimp": "Garnelen", "prawns": "Garnelen", "tuna": "Thunfisch", "ham": "Schinken",
+    "jalapeno": "Jalapeño", "cherry tomatoes": "Kirschtomate", "sweet corn": "Mais", "sriracha": "Sriracha",
+}
+
+
 NOTE_GLOSSARY = {
     # phrases
     "to taste": "nach Geschmack", "plus more to taste": "plus mehr nach Geschmack",
@@ -404,7 +453,7 @@ class Translation:
 
 class RecipeTranslation:
     """What gets translated for one recipe. Active only for English captions; for German or unclear
-    ones `text`/`note` return their input and `food` returns None. Collects this recipe's food
+    ones `text`/`note` return their input and `food`/`dictionary_food` return None. Collects this recipe's food
     matches and MyMemory characters for the console output."""
 
     def __init__(self, translation: Translation, language: str | None) -> None:
@@ -430,6 +479,11 @@ class RecipeTranslation:
     def food(self, line: str) -> str | None:
         """A whole ingredient line via LibreTranslate, for food matching; None if not translated."""
         return self._t.phrase(line) if self._english else None
+
+    def dictionary_food(self, name: str) -> str | None:
+        """German food name for a lowercase English food from `EN_DE_FOODS`; None if unknown or the
+        recipe isn't English (German names like "Paprika" must not go through the English dictionary)."""
+        return EN_DE_FOODS.get(name) if self._english else None
 
     def note(self, s: str) -> str:
         """An ingredient note: glossary first, then LibreTranslate for the rest."""
