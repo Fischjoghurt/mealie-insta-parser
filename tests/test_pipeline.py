@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from mealie_insta_parser.mealie import MealieClient
-from mealie_insta_parser.pipeline import RecipeProcessor
+from mealie_insta_parser.pipeline import RecipeProcessor, SkipReason, Status
 from tests.fake_mealie import SAMPLE_CAPTION, FakeMealie, instagram_recipe, parsed_recipe
 
 ENGLISH_CAPTION = """Crispy chickpea bowl
@@ -73,30 +73,31 @@ class TestRecipeProcessor(unittest.TestCase):
 
     def test_updated_result(self):
         result = self.process(RecipeProcessor(self.client, options()), "reel-a")
-        self.assertEqual((result.slug, result.status), ("reel-a", "updated"))
+        self.assertEqual((result.slug, result.status), ("reel-a", Status.UPDATED))
         self.assertEqual(result.ingredients, 6)
         self.assertEqual(result.steps, 3)
         self.assertEqual([s for s, _ in self.mealie.patches], ["reel-a"])
 
     def test_already_parsed_is_skipped_with_reason(self):
         result = self.process(RecipeProcessor(self.client, options()), "reel-done")
-        self.assertEqual((result.status, result.reason), ("skipped", "already_parsed"))
+        self.assertEqual((result.status, result.reason), (Status.SKIPPED, SkipReason.ALREADY_PARSED))
         self.assertEqual(self.mealie.patches, [])
 
     def test_force_per_call_overrides_options(self):
         result = self.process(RecipeProcessor(self.client, options()), "reel-done", force=True)
-        self.assertEqual(result.status, "updated")
+        self.assertEqual(result.status, Status.UPDATED)
 
     def test_mealie_error_is_a_failed_result(self):
         self.mealie.fail("reel-a")
         result = self.process(RecipeProcessor(self.client, options()), "reel-a")
-        self.assertEqual(result.status, "failed")
-        self.assertIn("500", result.reason)
+        self.assertEqual(result.status, Status.FAILED)
+        self.assertIn("500", result.error)
+        self.assertIsNone(result.reason)
 
     def test_unparseable_caption_is_skipped(self):
         self.mealie.add_recipe(instagram_recipe("reel-x", "Nur ein Video ohne Rezept 🎥"))
         result = self.process(RecipeProcessor(self.client, options()), "reel-x")
-        self.assertEqual((result.status, result.reason), ("skipped", "no_ingredients"))
+        self.assertEqual((result.status, result.reason), (Status.SKIPPED, SkipReason.NO_INGREDIENTS))
 
     def test_processor_is_reusable_and_creates_foods_only_once(self):
         processor = RecipeProcessor(self.client, options())
@@ -129,11 +130,11 @@ class TestRecipeProcessor(unittest.TestCase):
         processor = RecipeProcessor(self.client, options())
 
         # SAMPLE_CAPTION is German and has foods unknown to Mealie (would be matched via translation)
-        self.assertEqual(self.process(processor, "reel-a").status, "updated")
+        self.assertEqual(self.process(processor, "reel-a").status, Status.UPDATED)
         self.assertEqual(FakeLibreTranslate.queries, [])
 
         # the same processor still translates English recipes
-        self.assertEqual(self.process(processor, "reel-en").status, "updated")
+        self.assertEqual(self.process(processor, "reel-en").status, Status.UPDATED)
         self.assertTrue(FakeLibreTranslate.queries)
 
     def test_caches_can_be_saved_after_a_single_recipe(self):

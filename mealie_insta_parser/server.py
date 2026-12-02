@@ -5,7 +5,7 @@ and answer 202. A single worker thread runs the jobs one after another through t
 shared `RecipeProcessor`, so there are never parallel PATCHes or duplicate unit/food
 creation. Any exception inside a job is logged and the worker keeps going.
 
-Extending: add a job kind (constant + `Worker` handler in `_handlers`) and/or a POST
+Extending: add a job kind (`JobKind` member + `Worker` handler in `_handlers`) and/or a POST
 route (`ParserServer.routes`: path -> function(body) -> list[Job], raising `BadRequest`
 for a 400).
 
@@ -22,15 +22,16 @@ import sys
 import threading
 import traceback
 from dataclasses import dataclass
+from enum import StrEnum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
 from .mealie import MealieError, is_instagram
-from .pipeline import FAILED, SKIPPED, UPDATED, RecipeProcessor
+from .pipeline import RecipeProcessor, SkipReason, Status
 
-# Job kinds
-RECIPE = "recipe"  # one recipe by slug; force=False only parses placeholder recipes
-ALL = "all"  # every unparsed Instagram recipe (like `run`), after the bulk delay
+class JobKind(StrEnum):
+    RECIPE = "recipe"  # one recipe by slug; force=False only parses placeholder recipes
+    ALL = "all"  # every unparsed Instagram recipe (like `run`), after the bulk delay
 
 MAX_BODY = 1024 * 1024  # bytes; Mealie payloads are a few KiB
 DEFAULT_BULK_DELAY = 10.0  # seconds; gives Mealie time to import a bulk batch in the background
@@ -51,7 +52,7 @@ class BadRequest(ValueError):
 
 @dataclass(frozen=True)
 class Job:
-    kind: str
+    kind: JobKind
     slug: str | None = None
     force: bool = False
     source: str = ""  # where the job came from, for log lines (e.g. "webhook")
@@ -65,7 +66,8 @@ class Worker:
         self.client = processor.client
         self.bulk_delay = bulk_delay
         self.jobs: queue.Queue[Job | None] = queue.Queue()
-        self._handlers: dict[str, Callable[[Job], None]] = {RECIPE: self._run_recipe, ALL: self._run_all}
+        self._handlers: dict[JobKind, Callable[[Job], None]] = {
+            JobKind.RECIPE: self._run_recipe, JobKind.ALL: self._run_all}
         self._thread: threading.Thread | None = None
         self._stopping = threading.Event()
         self._lock = threading.Lock()  # makes "check _stopping, then put" atomic against stop()
@@ -141,7 +143,7 @@ class Worker:
             return
         result = self.processor.process(recipe, force=job.force)
         # The processor already printed the outcome line, except for this silent skip
-        if result.reason == "already_parsed" and not self.processor.args.verbose:
+        if result.reason is SkipReason.ALREADY_PARSED and not self.processor.args.verbose:
             log(f"= {slug}: hat bereits Zutaten/Schritte, übersprungen")
 
     def _run_all(self, job: Job) -> None:
@@ -155,12 +157,12 @@ class Worker:
         recipes = (r for r in self.client.iter_recipes() if is_instagram(r))
         counts = self.processor.process_many(recipes, force=False, stop=self._stopping.is_set)
         stopped = " (abgebrochen: Dienst wird beendet)" if self._stopping.is_set() else ""
-        log(f"Durchlauf ({job.source or 'alle'}): {counts[UPDATED]} aktualisiert, "
-            f"{counts[SKIPPED]} übersprungen, {counts[FAILED]} fehlgeschlagen{stopped}")
+        log(f"Durchlauf ({job.source or 'alle'}): {counts[Status.UPDATED]} aktualisiert, "
+            f"{counts[Status.SKIPPED]} übersprungen, {counts[Status.FAILED]} fehlgeschlagen{stopped}")
 
 
 def _log_dropped(job: Job) -> None:
-    what = f"Rezept {job.slug}" if job.kind == RECIPE else "Durchlauf"
+    what = f"Rezept {job.slug}" if job.kind is JobKind.RECIPE else "Durchlauf"
     log(f"Auftrag verworfen ({what}, {job.source or job.kind}): Dienst wird beendet")
 
 
@@ -197,9 +199,9 @@ def webhook_jobs(body: dict) -> list[Job]:
     if not slug:
         # Bulk import: only a report_id; Mealie imports the recipes in the background
         log("Webhook: recipe_created ohne recipe_slug (Massenimport), Durchlauf eingereiht")
-        return [Job(ALL, force=False, source="massenimport")]
+        return [Job(JobKind.ALL, force=False, source="massenimport")]
     log(f"Webhook: recipe_created für {slug}, Auftrag eingereiht")
-    return [Job(RECIPE, slug=slug, force=False, source="webhook")]
+    return [Job(JobKind.RECIPE, slug=slug, force=False, source="webhook")]
 
 
 def reparse_jobs(body: dict) -> list[Job]:
@@ -210,7 +212,7 @@ def reparse_jobs(body: dict) -> list[Job]:
     if not slug or not isinstance(slug, str):
         raise BadRequest("content.slug fehlt")
     log(f"Rezeptaktion: Neu-Parsen für {slug}, Auftrag eingereiht")
-    return [Job(RECIPE, slug=slug, force=True, source="reparse")]
+    return [Job(JobKind.RECIPE, slug=slug, force=True, source="reparse")]
 
 
 class ParserServer:

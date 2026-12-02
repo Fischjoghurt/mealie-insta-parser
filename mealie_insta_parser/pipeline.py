@@ -11,21 +11,31 @@ import argparse
 import os
 import sys
 from dataclasses import dataclass
+from enum import StrEnum
 
 from .caption import ParsedRecipe, better_name, extract_caption, parse_caption
 from .ingredients import translate_note
 from .mealie import MealieClient, MealieError, build_patch, needs_parsing
 from .translate import detect_language, translate_recipe
 
-UPDATED, SKIPPED, FAILED = "updated", "skipped", "failed"
+class Status(StrEnum):
+    UPDATED = "updated"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+class SkipReason(StrEnum):
+    ALREADY_PARSED = "already_parsed"
+    NO_CAPTION = "no_caption"
+    NO_INGREDIENTS = "no_ingredients"
 
 
 @dataclass
 class RecipeResult:
     slug: str
-    status: str  # UPDATED | SKIPPED | FAILED
-    # skipped: "already_parsed" | "no_caption" | "no_ingredients"; failed: the error message
-    reason: str | None = None
+    status: Status
+    reason: SkipReason | None = None  # only when SKIPPED
+    error: str | None = None  # only when FAILED: the error message
     ingredients: int = 0
     steps: int = 0
     translated: bool = False
@@ -129,12 +139,12 @@ class RecipeProcessor:
             return self._process(slug, recipe, self.args.force if force is None else force)
         except MealieError as e:
             print(f"✗ {slug}: {e}", file=sys.stderr)
-            return RecipeResult(slug, FAILED, str(e))
+            return RecipeResult(slug, Status.FAILED, error=str(e))
 
-    def process_many(self, recipes, force: bool | None = None, stop=None) -> dict[str, int]:
+    def process_many(self, recipes, force: bool | None = None, stop=None) -> dict[Status, int]:
         """Process recipes one after another; returns counts per status. `stop()` returning true
         ends the loop early (between recipes)."""
-        counts = {UPDATED: 0, SKIPPED: 0, FAILED: 0}
+        counts = {status: 0 for status in Status}
         for recipe in recipes:
             if stop and stop():
                 break
@@ -148,7 +158,7 @@ class RecipeProcessor:
         if not force and not needs_parsing(recipe):
             if args.verbose:
                 print(f"= {slug}: hat bereits Zutaten/Schritte, übersprungen")
-            return RecipeResult(slug, SKIPPED, "already_parsed")
+            return RecipeResult(slug, Status.SKIPPED, SkipReason.ALREADY_PARSED)
 
         caption = extract_caption(recipe.get("description"), recipe.get("name"))
         # When re-parsing (--force) the description was already replaced; use the stored original
@@ -157,12 +167,12 @@ class RecipeProcessor:
                 caption = note["text"]
         if not caption:
             print(f"! {slug}: keine Beschreibung vorhanden")
-            return RecipeResult(slug, SKIPPED, "no_caption")
+            return RecipeResult(slug, Status.SKIPPED, SkipReason.NO_CAPTION)
 
         parsed = parse_caption(caption)
         if not parsed.ok:
             print(f"! {slug}: keine Zutaten erkannt, nicht verändert")
-            return RecipeResult(slug, SKIPPED, "no_ingredients")
+            return RecipeResult(slug, Status.SKIPPED, SkipReason.NO_INGREDIENTS)
 
         new_name = None if args.keep_name else better_name(recipe.get("name"), caption)
         lang = detect_language(caption)
@@ -197,7 +207,7 @@ class RecipeProcessor:
             print("  " + format_parsed(parsed, new_name, payload["recipeIngredient"]).replace("\n", "\n  "))
         if not args.dry_run:
             self.client.patch_recipe(slug, payload)
-        return RecipeResult(slug, UPDATED, ingredients=len(payload["recipeIngredient"]),
+        return RecipeResult(slug, Status.UPDATED, ingredients=len(payload["recipeIngredient"]),
                             steps=len(parsed.steps), translated=bool(translated_info))
 
     def save_caches(self) -> None:
