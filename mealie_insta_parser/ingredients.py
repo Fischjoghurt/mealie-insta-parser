@@ -189,6 +189,13 @@ def parse_ingredient(text: str) -> ParsedIngredient:
             s = s[: len(s) - len(phrase)].strip().rstrip(",")
             low = s.lower()
 
+    # leading "Optional", "optional:", "Optional -": a note, not part of the food
+    # (otherwise LibreTranslate turns it into "Fakultatives" while matching the food)
+    om = re.match(r"(optional)\b\s*[:\-–]?\s*(?=\S)", s, flags=re.I)
+    if om:
+        p.note_parts.insert(0, om.group(1))
+        s = s[om.end():]
+
     # "ca." / "etwa" / "approx."
     s = re.sub(r"^(?:ca\.|ca\b|etwa\b|circa\b|approx\.?|~)\s*", "", s, flags=re.I)
 

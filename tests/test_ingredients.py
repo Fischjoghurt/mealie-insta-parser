@@ -103,6 +103,19 @@ class TestResolver(unittest.TestCase):
         self.assertEqual(got, (400, "Gramm", "Sojaskyr", ""))
         self.assertEqual(created, ["Sojaskyr"])
 
+    def test_leading_optional_stays_in_note(self):
+        # LibreTranslate turns the whole line into "Fakultatives Senf"; that must not be needed
+        r = Resolver(UNITS, FOODS, translate=lambda text: text.replace("Optional", "Fakultatives"))
+        for text, expected in {
+            "Optional Senf": (0, None, "Senf", "Optional"),
+            "optional: 1 TL Senf": (1, "Teelöffel", "Senf", "optional"),
+            "Optional - Petersilie zum Garnieren": (0, None, "Petersilie", "Optional, zum Garnieren"),
+        }.items():
+            res = r.resolve(parse_ingredient(text))
+            got = (res["quantity"], (res["unit"] or {}).get("name"), (res["food"] or {}).get("name"), res["note"])
+            with self.subTest(text=text):
+                self.assertEqual(got, expected)
+
     def test_no_create_keeps_text_in_note(self):
         got, _ = resolve("400 g Sojaskyr", create=False)
         self.assertEqual(got, (400, "Gramm", None, "Sojaskyr"))
