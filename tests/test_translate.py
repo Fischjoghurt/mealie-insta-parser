@@ -6,7 +6,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from mealie_insta_parser.ingredients import Resolver, parse_ingredient
-from mealie_insta_parser.translate import Translator
+from mealie_insta_parser.translate import Translation, TranslationUnavailable, Translator
+
+ENGLISH = "Add the oil to the pan and stir it for 5 minutes."
 
 # Fake LibreTranslate: /translate with source=auto, answers like the real API
 DICTIONARY = {
@@ -71,8 +73,14 @@ class TestTranslator(unittest.TestCase):
 
     def test_unreachable_server_disables_translation(self):
         t = Translator("http://127.0.0.1:1", cache_path=self.cache, timeout=1)
-        self.assertIsNone(t("1 tbsp gochujang"))
-        self.assertIsNone(t("2 cups shredded cabbage"))  # no second attempt
+        with self.assertRaises(TranslationUnavailable):
+            t("1 tbsp gochujang")
+        t.url = self.url  # would answer now, but the outage lasts until reset_failure()
+        with self.assertRaises(TranslationUnavailable):
+            t("2 cups shredded cabbage")
+        self.assertEqual(FakeLibreTranslate.calls, [])
+        t.reset_failure()
+        self.assertEqual(t("2 cups shredded cabbage"), "2 Tassen geriebener Kohl")
 
     def test_api_key_sent(self):
         t = Translator(self.url, api_key="k", cache_path=self.cache)
@@ -91,35 +99,36 @@ class TestResolverWithTranslation(unittest.TestCase):
             return {"id": f"new-{name}", "name": name}
 
         r = Resolver([{"id": "u-tasse", "name": "Tasse", "pluralName": "Tassen"}], self.FOODS,
-                     create_food=create_food, create_unit=lambda *a: {"id": "u", "name": a[0]},
-                     translate=translations.get)
+                     create_food=create_food, create_unit=lambda *a: {"id": "u", "name": a[0]})
+        self.view = Translation(libre=translations.get).for_recipe(ENGLISH)
         return r, created
 
     def test_translation_matches_existing_food(self):
         r, created = self.make({"2 cups napa cabbage": "2 Tassen Chinakohl Kohl"})
-        res = r.resolve(parse_ingredient("2 cups napa cabbage"))
+        res = r.resolve(parse_ingredient("2 cups napa cabbage"), self.view)
         self.assertEqual(res["food"]["name"], "Kohl")
         self.assertEqual(res["note"], "Chinakohl")
         self.assertEqual(created, [])
-        self.assertEqual(r.translated, [("napa cabbage", "Kohl")])
+        self.assertEqual(self.view.matches, [("napa cabbage", "Kohl")])
 
     def test_lowercase_translation(self):
         r, created = self.make({"200 g savoy cabbage": "200 g wirsing kohl"})
-        res = r.resolve(parse_ingredient("200 g savoy cabbage"))
+        res = r.resolve(parse_ingredient("200 g savoy cabbage"), self.view)
         self.assertEqual(res["food"]["name"], "Kohl")
         self.assertEqual(created, [])
 
     def test_translation_without_match_creates_original(self):
         # translation exists but is not a known food -> keep the original name
         r, created = self.make({"1 tbsp gochujang": "1 EL Gochujang-Paste"})
-        res = r.resolve(parse_ingredient("1 tbsp gochujang"))
+        res = r.resolve(parse_ingredient("1 tbsp gochujang"), self.view)
         self.assertEqual(res["food"]["name"], "Gochujang")
         self.assertEqual(created, ["Gochujang"])
 
     def test_dictionary_wins_over_translation(self):
         calls = []
-        r = Resolver([], self.FOODS, translate=lambda t: calls.append(t))
-        self.assertEqual(r.resolve(parse_ingredient("salt"))["food"]["name"], "Salz")
+        r = Resolver([], self.FOODS)
+        view = Translation(libre=lambda t: calls.append(t)).for_recipe(ENGLISH)
+        self.assertEqual(r.resolve(parse_ingredient("salt"), view)["food"]["name"], "Salz")
         self.assertEqual(calls, [])
 
 

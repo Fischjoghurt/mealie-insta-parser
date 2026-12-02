@@ -1,16 +1,27 @@
-"""Optional LibreTranslate client (self-hosted), with a small on-disk cache.
+"""Translation of English recipes into German.
 
-Only used for ingredient lines whose food is neither in Mealie nor in the built-in dictionary.
+`Translation` (one per `RecipeProcessor`) owns the two services, their caches and outages:
+LibreTranslate (self-hosted, `TRANSLATE_URL`) and MyMemory (`TRANSLATE_STEPS=1`).
+`Translation.for_recipe(caption)` detects the caption's language and returns a `RecipeTranslation`,
+the per-recipe view the pipeline and the Resolver use: steps/name/description/section titles/tips
+(`text`, MyMemory -> LibreTranslate -> original), food lines (`food`, LibreTranslate) and ingredient
+notes (`note`, glossary -> LibreTranslate). For German or unclear recipes the view does nothing.
+
+Error contract: the adapters (`Translator`, `MyMemoryTranslator`) raise `TranslationUnavailable` on an
+outage and keep raising until `reset_failure()`; `None` from LibreTranslate only means "already in the
+target language". `Translation` and `RecipeTranslation` never raise; they warn once per outage.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 
 def default_cache_path() -> Path:
@@ -18,8 +29,46 @@ def default_cache_path() -> Path:
     return Path(base) / "mealie-insta-parser" / "translations.json"
 
 
+class TranslationUnavailable(RuntimeError):
+    """Quota exhausted or service unreachable; caller should fall back."""
+
+
+class Cache:
+    """A JSON file of translations (key -> text, or None for "nothing to translate"), written on save()."""
+
+    def __init__(self, path: Path, label: str) -> None:
+        self.path = path
+        self.label = label  # for the error message, e.g. "Übersetzungs-Cache"
+        try:
+            self._data: dict[str, str | None] = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._data = {}
+        self._dirty = False
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._data
+
+    def __getitem__(self, key: str) -> str | None:
+        return self._data[key]
+
+    def set(self, key: str, value: str | None) -> None:
+        self._data[key] = value
+        self._dirty = True
+
+    def save(self) -> None:
+        if not self._dirty:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self._data, ensure_ascii=False, indent=1), encoding="utf-8")
+            self._dirty = False
+        except OSError as e:
+            print(f"{self.label} nicht gespeichert: {e}", file=sys.stderr)
+
+
 class Translator:
-    """Translates text to `target` via LibreTranslate. Returns None if the text already is in `target`."""
+    """LibreTranslate adapter: translates text to `target`. Returns None if the text already is in
+    `target`; raises TranslationUnavailable when the server fails (and from then on, until reset_failure())."""
 
     def __init__(self, url: str, target: str = "de", api_key: str | None = None,
                  cache_path: Path | None = None, timeout: float = 15) -> None:
@@ -27,37 +76,22 @@ class Translator:
         self.target = target
         self.api_key = api_key
         self.timeout = timeout
-        self.cache_path = cache_path if cache_path is not None else default_cache_path()
-        self._cache: dict[str, str | None] = self._load()
-        self._dirty = False
-        self._failed = False  # stop asking after the server failed once, until reset_failure()
-
-    def _load(self) -> dict[str, str | None]:
-        try:
-            return json.loads(self.cache_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+        self.cache = Cache(cache_path if cache_path is not None else default_cache_path(), "Übersetzungs-Cache")
+        self._unavailable: str | None = None  # set after the first failure, until reset_failure()
 
     def reset_failure(self) -> None:
         """Ask the server again after an outage; the cache is kept."""
-        self._failed = False
+        self._unavailable = None
 
     def save(self) -> None:
-        if not self._dirty:
-            return
-        try:
-            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self.cache_path.write_text(json.dumps(self._cache, ensure_ascii=False, indent=1), encoding="utf-8")
-            self._dirty = False
-        except OSError as e:
-            print(f"Übersetzungs-Cache nicht gespeichert: {e}", file=sys.stderr)
+        self.cache.save()
 
     def __call__(self, text: str) -> str | None:
         key = f"{self.target}:{text.strip().lower()}"
-        if key in self._cache:
-            return self._cache[key]
-        if self._failed:
-            return None
+        if key in self.cache:
+            return self.cache[key]
+        if self._unavailable:
+            raise TranslationUnavailable(self._unavailable)
         body = {"q": text, "source": "auto", "target": self.target, "format": "text"}
         if self.api_key:
             body["api_key"] = self.api_key
@@ -70,17 +104,14 @@ class Translator:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read())
         except (urllib.error.URLError, OSError, ValueError) as e:
-            print(f"LibreTranslate nicht erreichbar ({self.url}): {e}. Übersetzung bis zum nächsten Auftrag bzw. Lauf aus.",
-                  file=sys.stderr)
-            self._failed = True
-            return None
+            self._unavailable = str(e)
+            raise TranslationUnavailable(self._unavailable) from e
 
         detected = (data.get("detectedLanguage") or {}).get("language")
         result = data.get("translatedText")
         if detected == self.target or not result or result.strip().lower() == text.strip().lower():
             result = None  # already German (e.g. "Sojaskyr") -> nothing to translate
-        self._cache[key] = result
-        self._dirty = True
+        self.cache.set(key, result)
         return result
 
 
@@ -92,13 +123,8 @@ MYMEMORY_URL = "https://api.mymemory.translated.net"
 MAX_BYTES = 480  # API limit is 500 bytes per request; keep a margin
 
 
-class TranslationUnavailable(RuntimeError):
-    """Quota exhausted or service unreachable; caller should fall back."""
-
-
 def _chunks(text: str, limit: int = MAX_BYTES) -> list[str]:
     """Split text into pieces of at most `limit` UTF-8 bytes, preferring sentence boundaries."""
-    import re
     if len(text.encode()) <= limit:
         return [text]
     sentences = re.split(r"(?<=[.!?])\s+", text)
@@ -120,7 +146,8 @@ def _chunks(text: str, limit: int = MAX_BYTES) -> list[str]:
 
 
 class MyMemoryTranslator:
-    """MyMemory /get. 5,000 chars/day anonymously, 50,000 with an email (`de` parameter)."""
+    """MyMemory /get adapter. 5,000 chars/day anonymously, 50,000 with an email (`de` parameter).
+    Raises TranslationUnavailable on quota/network problems (and from then on, until reset_failure())."""
 
     def __init__(self, email: str | None = None, source: str = "en", target: str = "de",
                  base_url: str = MYMEMORY_URL, cache_path: Path | None = None, timeout: float = 20) -> None:
@@ -130,12 +157,8 @@ class MyMemoryTranslator:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.chars_sent = 0
-        self.cache_path = cache_path if cache_path is not None else default_cache_path().with_name("mymemory.json")
-        try:
-            self._cache: dict[str, str] = json.loads(self.cache_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            self._cache = {}
-        self._dirty = False
+        self.cache = Cache(cache_path if cache_path is not None else default_cache_path().with_name("mymemory.json"),
+                           "MyMemory-Cache")
         self._unavailable: str | None = None  # set after the first failure, until reset_failure()
 
     def reset_failure(self) -> None:
@@ -143,13 +166,7 @@ class MyMemoryTranslator:
         self._unavailable = None
 
     def save(self) -> None:
-        if self._dirty:
-            try:
-                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-                self.cache_path.write_text(json.dumps(self._cache, ensure_ascii=False, indent=1), encoding="utf-8")
-                self._dirty = False
-            except OSError as e:
-                print(f"MyMemory-Cache nicht gespeichert: {e}", file=sys.stderr)
+        self.cache.save()
 
     def _get(self, q: str) -> str:
         import html
@@ -181,8 +198,8 @@ class MyMemoryTranslator:
         if not text:
             return text
         key = f"{self.source}|{self.target}:{text}"
-        if key in self._cache:
-            return self._cache[key]
+        if key in self.cache:
+            return self.cache[key]
         if self._unavailable:
             raise TranslationUnavailable(self._unavailable)
         try:
@@ -190,49 +207,8 @@ class MyMemoryTranslator:
         except TranslationUnavailable as e:
             self._unavailable = str(e)
             raise
-        self._cache[key] = result
-        self._dirty = True
+        self.cache.set(key, result)
         return result
-
-
-class TextTranslator:
-    """MyMemory first, LibreTranslate as fallback. Returns the original text if nothing works."""
-
-    def __init__(self, primary: MyMemoryTranslator | None, fallback: "Translator | None" = None) -> None:
-        self.primary = primary
-        self.fallback = fallback
-        self.warned = False
-        self.used_fallback = 0
-
-    def __call__(self, text: str) -> str:
-        if not text or not text.strip():
-            return text
-        if self.primary:
-            try:
-                return self.primary(text)
-            except TranslationUnavailable as e:
-                if not self.warned:
-                    target = "LibreTranslate" if self.fallback else "Originaltext"
-                    print(f"MyMemory nicht verfügbar ({e}), weiter mit {target}.", file=sys.stderr)
-                    self.warned = True
-        if self.fallback:
-            result = self.fallback(text)
-            if result:
-                self.used_fallback += 1
-                return result
-        return text
-
-    def reset_failure(self) -> None:
-        """Retry both services (and warn again) after an outage; caches are kept."""
-        self.warned = False
-        for t in (self.primary, self.fallback):
-            if t:
-                t.reset_failure()
-
-    def save(self) -> None:
-        for t in (self.primary, self.fallback):
-            if t:
-                t.save()
 
 
 # --------------------------------------------------------------------------
@@ -247,7 +223,6 @@ _DE_WORDS = {"und", "der", "die", "das", "mit", "für", "bis", "minuten", "den",
 
 def detect_language(text: str) -> str | None:
     """'en', 'de' or None if unclear."""
-    import re
     words = re.findall(r"[a-zäöüß]+", text.lower())
     en = sum(w in _EN_WORDS for w in words)
     de = sum(w in _DE_WORDS for w in words)
@@ -260,19 +235,208 @@ def detect_language(text: str) -> str | None:
     return None
 
 
-def translate_recipe(parsed, new_name: str | None, translate) -> str | None:
-    """Translate steps, step/ingredient section titles, description and notes in place.
-    Returns the translated name (or None if there was no new name)."""
-    for step in parsed.steps:
-        step.text = translate(step.text)
-        if step.title:
-            step.title = translate(step.title)
-    titles: dict[str, str] = {}
-    for ing in parsed.ingredients:
-        if ing.title:
-            titles.setdefault(ing.title, translate(ing.title))
-            ing.title = titles[ing.title]
-    if parsed.description:
-        parsed.description = translate(parsed.description)
-    parsed.notes = [(translate(t) if t else t, translate(x)) for t, x in parsed.notes]
-    return translate(new_name) if new_name else None
+# --------------------------------------------------------------------------
+# Ingredient notes: English -> German (glossary first, translator only for the rest)
+# --------------------------------------------------------------------------
+
+NOTE_GLOSSARY = {
+    # phrases
+    "to taste": "nach Geschmack", "plus more to taste": "plus mehr nach Geschmack",
+    "plus more for serving": "plus etwas mehr zum Servieren", "plus more for garnish": "plus etwas mehr zum Garnieren",
+    "for garnish": "zum Garnieren", "to garnish": "zum Garnieren", "for serving": "zum Servieren",
+    "to serve": "zum Servieren", "for frying": "zum Braten", "for greasing": "zum Einfetten",
+    "for dusting": "zum Bestäuben", "as needed": "nach Bedarf", "if needed": "bei Bedarf", "or more": "oder mehr",
+    "room temperature": "zimmerwarm", "at room temperature": "zimmerwarm",
+    "drained and rinsed": "abgetropft und abgespült", "peeled and deveined": "geschält und entdarmt",
+    "juice and zest": "Saft und Abrieb", "zest and juice": "Abrieb und Saft",
+    "cut into cubes": "in Würfel geschnitten", "cut into pieces": "in Stücke geschnitten",
+    "cut into strips": "in Streifen geschnitten", "cut into wedges": "in Spalten geschnitten",
+    "cut into bite-sized pieces": "in mundgerechte Stücke geschnitten", "bite-sized pieces": "mundgerechte Stücke",
+    "stems removed": "ohne Stiele", "seeds removed": "ohne Kerne", "skin on": "mit Haut", "skin-on": "mit Haut",
+    "bone-in": "mit Knochen", "store-bought": "gekauft", "loosely packed": "locker gefüllt",
+    "firmly packed": "festgedrückt", "lightly packed": "locker gefüllt", "any kind": "beliebige Sorte",
+    "of choice": "nach Wahl", "of your choice": "nach Wahl",
+    # single words (also used word by word: "finely grated" -> "fein gerieben")
+    "fresh": "frisch", "chopped": "gehackt", "minced": "fein gehackt", "diced": "gewürfelt", "cubed": "gewürfelt",
+    "sliced": "in Scheiben", "melted": "geschmolzen", "softened": "zimmerwarm", "optional": "optional",
+    "divided": "aufgeteilt", "drained": "abgetropft", "rinsed": "abgespült", "packed": "festgedrückt",
+    "shredded": "geraspelt", "grated": "gerieben", "ground": "gemahlen", "juiced": "ausgepresst",
+    "zested": "abgerieben", "peeled": "geschält", "deveined": "entdarmt", "seeded": "entkernt",
+    "deseeded": "entkernt", "pitted": "entsteint", "cored": "entkernt", "halved": "halbiert",
+    "quartered": "geviertelt", "crushed": "zerdrückt", "smashed": "angedrückt", "mashed": "zerstampft",
+    "cooked": "gekocht", "uncooked": "ungekocht", "raw": "roh", "frozen": "tiefgekühlt", "thawed": "aufgetaut",
+    "dried": "getrocknet", "toasted": "geröstet", "roasted": "geröstet", "boneless": "ohne Knochen",
+    "skinless": "ohne Haut", "large": "groß", "small": "klein", "medium": "mittelgroß", "ripe": "reif",
+    "heaping": "gehäuft", "heaped": "gehäuft", "level": "gestrichen", "warm": "warm", "cold": "kalt",
+    "chilled": "gekühlt", "beaten": "verquirlt", "whisked": "verquirlt", "sifted": "gesiebt",
+    "unsalted": "ungesalzen", "salted": "gesalzen", "unsweetened": "ungesüßt", "sweetened": "gesüßt",
+    "plain": "natur", "trimmed": "geputzt", "washed": "gewaschen", "soaked": "eingeweicht",
+    "homemade": "selbstgemacht", "about": "etwa", "approximately": "ungefähr", "roughly": "grob",
+    "finely": "fein", "coarsely": "grob", "thinly": "dünn", "thickly": "dick", "lightly": "leicht",
+    "freshly": "frisch", "well": "gut", "and": "und", "or": "oder", "extra": "extra", "more": "mehr",
+    "hot": "heiß", "boiling": "kochend", "lukewarm": "lauwarm", "whole": "ganz", "fine": "fein",
+    "thick": "dick", "thin": "dünn", "big": "groß", "little": "klein", "leftover": "übrig",
+    "organic": "Bio", "smoked": "geräuchert", "sweet": "süß", "spicy": "scharf", "mild": "mild",
+}
+
+
+def translate_note(note: str, fallback: Callable[[str], str | None] | None = None) -> str:
+    """Translate an English ingredient note part by part ("finely chopped, divided" -> "fein gehackt, aufgeteilt")."""
+    if not note:
+        return note
+    out = []
+    for part in [p.strip() for p in note.split(",")]:
+        key = part.lower().strip(" .")
+        if not re.search(r"[A-Za-z]", key):  # "2–3", "480 g"
+            out.append(part)
+        elif key in NOTE_GLOSSARY:
+            out.append(NOTE_GLOSSARY[key])
+        elif all(w in NOTE_GLOSSARY for w in key.split()):
+            out.append(" ".join(NOTE_GLOSSARY[w] for w in key.split()))
+        else:
+            translated = fallback(part) if fallback else None
+            out.append(translated or part)  # None: already German or translator unavailable
+    return ", ".join(dict.fromkeys(p for p in out if p))  # drop duplicates, keep order
+
+
+# --------------------------------------------------------------------------
+# Translation (one per processor) and its per-recipe view
+# --------------------------------------------------------------------------
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "ja", "on")
+
+
+class Translation:
+    """The translation services (MyMemory, LibreTranslate) with their caches and outages; one per
+    processor. `enabled=False` (`--no-translate`) turns everything off, including the note glossary.
+    Never raises; an outage is warned about once and lasts until `new_job()`."""
+
+    def __init__(self, mymemory: MyMemoryTranslator | None = None, libre: Translator | None = None,
+                 *, enabled: bool = True) -> None:
+        self.mymemory = mymemory
+        self.libre = libre
+        self.enabled = enabled
+        self._warned: set[str] = set()  # services already warned about in this outage
+
+    @classmethod
+    def from_env(cls, options) -> "Translation":
+        """LibreTranslate if TRANSLATE_URL is set; MyMemory if TRANSLATE_STEPS is on; nothing with
+        `options.translate` off."""
+        if not options.translate:
+            return cls(enabled=False)
+        target = os.environ.get("TRANSLATE_TARGET", "de")
+        url = os.environ.get("TRANSLATE_URL")
+        libre = Translator(url, target=target, api_key=os.environ.get("TRANSLATE_API_KEY") or None) if url else None
+        mymemory = (MyMemoryTranslator(email=os.environ.get("MYMEMORY_EMAIL") or None, target=target)
+                    if _env_flag("TRANSLATE_STEPS") else None)
+        return cls(mymemory, libre)
+
+    def for_recipe(self, caption: str) -> "RecipeTranslation":
+        """The view for one recipe; the only place that decides by language what gets translated."""
+        return RecipeTranslation(self, detect_language(caption))
+
+    def new_job(self) -> None:
+        """Ask both services again after an outage (and warn again); caches are kept."""
+        self._warned.clear()
+        for adapter in (self.mymemory, self.libre):
+            if adapter:
+                adapter.reset_failure()
+
+    def save(self) -> None:
+        """Persist every configured cache; cheap if nothing changed."""
+        for adapter in (self.mymemory, self.libre):
+            if adapter:
+                adapter.save()
+
+    def usage(self) -> tuple[int, int] | None:
+        """(characters sent to MyMemory, approximate daily limit), or None if nothing was sent."""
+        if not self.mymemory or not self.mymemory.chars_sent:
+            return None
+        return self.mymemory.chars_sent, 50_000 if self.mymemory.email else 5_000
+
+    # -- calls into the adapters (never raise) --------------------------------
+    def _warn_once(self, service: str, message: str) -> None:
+        if service not in self._warned:
+            self._warned.add(service)
+            print(message, file=sys.stderr)
+
+    def _mymemory(self, text: str) -> str | None:
+        try:
+            return self.mymemory(text)
+        except TranslationUnavailable as e:
+            target = "LibreTranslate" if self.libre else "Originaltext"
+            self._warn_once("mymemory", f"MyMemory nicht verfügbar ({e}), weiter mit {target}.")
+            return None
+
+    def _libre(self, text: str) -> str | None:
+        try:
+            return self.libre(text)
+        except TranslationUnavailable as e:
+            self._warn_once("libre", f"LibreTranslate nicht erreichbar ({self.libre.url}): {e}. "
+                                     "Übersetzung bis zum nächsten Auftrag bzw. Lauf aus.")
+            return None
+
+
+class RecipeTranslation:
+    """What gets translated for one recipe. Active only for English captions; for German or unclear
+    ones `text`/`note` return their input and `food` returns None. Collects this recipe's food
+    matches and MyMemory characters for the console output."""
+
+    def __init__(self, translation: Translation, language: str | None) -> None:
+        self.language = language
+        self._t = translation
+        self._english = language == "en" and translation.enabled
+        self.chars_sent = 0  # characters sent to MyMemory for this recipe
+        self.matches: list[tuple[str, str]] = []  # (original food, matched German food)
+
+    @property
+    def translates_text(self) -> bool:
+        """True if steps/name/description are translated (English recipe and MyMemory configured)."""
+        return self._english and self._t.mymemory is not None
+
+    def text(self, s: str) -> str:
+        """Step/name/description/title/tip: MyMemory, else LibreTranslate, else the original."""
+        if not self.translates_text or not s or not s.strip():
+            return s
+        before = self._t.mymemory.chars_sent
+        result = self._t._mymemory(s)
+        self.chars_sent += self._t.mymemory.chars_sent - before
+        if result is None and self._t.libre:
+            result = self._t._libre(s)
+        return result or s
+
+    def food(self, line: str) -> str | None:
+        """A whole ingredient line via LibreTranslate, for food matching; None if not translated."""
+        if not self._english or not self._t.libre:
+            return None
+        return self._t._libre(line)
+
+    def note(self, s: str) -> str:
+        """An ingredient note: glossary first, then LibreTranslate for the rest."""
+        if not self._english:
+            return s
+        return translate_note(s, self._t._libre if self._t.libre else None)
+
+    def record_match(self, original: str, food_name: str) -> None:
+        """Called by the Resolver when a translated line matched an existing food."""
+        self.matches.append((original, food_name))
+
+    def apply(self, parsed, name: str | None) -> str | None:
+        """Translate steps, step/ingredient section titles, description and notes of `parsed` in place.
+        Returns the translated name (or the given one, None stays None)."""
+        if not self.translates_text:
+            return name
+        for step in parsed.steps:
+            step.text = self.text(step.text)
+            if step.title:
+                step.title = self.text(step.title)
+        titles: dict[str, str] = {}
+        for ing in parsed.ingredients:
+            if ing.title:
+                titles.setdefault(ing.title, self.text(ing.title))
+                ing.title = titles[ing.title]
+        if parsed.description:
+            parsed.description = self.text(parsed.description)
+        parsed.notes = [(self.text(t) if t else t, self.text(x)) for t, x in parsed.notes]
+        return self.text(name) if name else None

@@ -1,21 +1,21 @@
 """Single-recipe processing, reusable by one-shot runs and long-lived callers.
 
-`RecipeProcessor` owns the translators and the (lazily built) Resolver, so they are
-shared across recipes. The Resolver indexes units/foods it creates itself, so it stays
-current within a run; `serve` calls `new_job()` per job to see changes made in Mealie and to retry translators after an outage. Console output is identical to what `run` always printed.
+`RecipeProcessor` owns the `Translation` and the (lazily built) Resolver, so they are
+shared across recipes; each recipe gets its own `RecipeTranslation` view. The Resolver indexes
+units/foods it creates itself, so it stays current within a run; `serve` calls `new_job()` per job
+to see changes made in Mealie and to retry translators after an outage. Console output is identical
+to what `run` always printed.
 """
 
 from __future__ import annotations
 
-import os
 import sys
 from dataclasses import dataclass
 from enum import StrEnum
 
 from .caption import ParsedRecipe, better_name, extract_caption, parse_caption
-from .ingredients import translate_note
 from .mealie import MealieClient, MealieError, build_patch, needs_parsing
-from .translate import detect_language, translate_recipe
+from .translate import Translation
 
 @dataclass(frozen=True)
 class ProcessOptions:
@@ -98,38 +98,15 @@ def format_parsed(parsed: ParsedRecipe, name: str | None = None, ingredients: li
     return "\n".join(out)
 
 
-def _env_flag(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "ja", "on")
-
-
-def make_libre_translator(options: ProcessOptions):
-    """LibreTranslate client if TRANSLATE_URL is configured, else None."""
-    url = os.environ.get("TRANSLATE_URL")
-    if not url or not options.translate:
-        return None
-    from .translate import Translator
-    return Translator(url, target=os.environ.get("TRANSLATE_TARGET", "de"),
-                      api_key=os.environ.get("TRANSLATE_API_KEY") or None)
-
-
-def make_text_translator(options: ProcessOptions, libre=None):
-    """MyMemory for steps/name/description if TRANSLATE_STEPS is on; LibreTranslate as fallback."""
-    if not options.translate or not _env_flag("TRANSLATE_STEPS"):
-        return None
-    from .translate import MyMemoryTranslator, TextTranslator
-    target = os.environ.get("TRANSLATE_TARGET", "de")
-    primary = MyMemoryTranslator(email=os.environ.get("MYMEMORY_EMAIL") or None, target=target)
-    return TextTranslator(primary, fallback=libre)
-
-
 class RecipeProcessor:
-    """Parses and patches single recipes according to `options`; translators come from the env."""
+    """Parses and patches single recipes according to `options`. Without a `translation`, the
+    translation services come from the env (`Translation.from_env`)."""
 
-    def __init__(self, client: MealieClient, options: ProcessOptions | None = None) -> None:
+    def __init__(self, client: MealieClient, options: ProcessOptions | None = None,
+                 translation: Translation | None = None) -> None:
         self.client = client
         self.options = options or ProcessOptions()
-        self.libre = make_libre_translator(self.options)  # one instance: shares its cache between food matching and fallback
-        self.text_translator = make_text_translator(self.options, self.libre)
+        self.translation = translation if translation is not None else Translation.from_env(self.options)
         self._resolver = None
 
     def new_job(self) -> None:
@@ -137,10 +114,7 @@ class RecipeProcessor:
         renamed or deleted in Mealie are picked up, and let the translators retry after an outage
         (an outage counts per job; caches are kept)."""
         self._resolver = None
-        if self.libre:
-            self.libre.reset_failure()
-        if self.text_translator:
-            self.text_translator.reset_failure()  # may reset the shared LibreTranslate again; harmless
+        self.translation.new_job()
 
     def _get_resolver(self):
         if self._resolver is None and self.options.structure:
@@ -192,34 +166,20 @@ class RecipeProcessor:
             return RecipeResult(slug, Status.SKIPPED, SkipReason.NO_INGREDIENTS)
 
         new_name = None if opts.keep_name else better_name(recipe.get("name"), caption)
-        lang = detect_language(caption)
-        text_translator = self.text_translator
-        translated_info = ""
-        if text_translator and lang == "en":
-            before = text_translator.primary.chars_sent if text_translator.primary else 0
-            new_name = translate_recipe(parsed, new_name, text_translator)
-            sent = (text_translator.primary.chars_sent if text_translator.primary else 0) - before
-            translated_info = f", übersetzt (en→de, {sent} Zeichen an MyMemory)"
+        view = self.translation.for_recipe(caption)
+        new_name = view.apply(parsed, new_name)
+        translated_info = (f", übersetzt (en→de, {view.chars_sent} Zeichen an MyMemory)"
+                           if view.translates_text else "")
         # don't duplicate the Original-Caption note on --force
         recipe_for_patch = dict(recipe)
         recipe_for_patch["notes"] = [n for n in recipe.get("notes") or [] if n.get("title") != "Original-Caption"]
-        resolver = self._get_resolver()
-        if resolver:
-            # LibreTranslate only for English recipes: food matching ("chickpeas" -> "Kichererbse") and
-            # notes ("to taste" -> "nach Geschmack"). A German line must not come back as "Fakultatives".
-            english = lang == "en" and opts.translate
-            libre = self.libre if english else None
-            resolver.translate = libre
-            resolver.note_translate = (lambda note: translate_note(note, libre)) if english else None
         payload = build_patch(recipe_for_patch, parsed, caption, new_name,
-                              keep_caption=opts.caption_note, resolver=resolver)
+                              keep_caption=opts.caption_note, resolver=self._get_resolver(), translation=view)
 
         print(f"{'~' if opts.dry_run else '✓'} {slug}: {len(payload['recipeIngredient'])} Zutaten, "
               f"{len(parsed.steps)} Schritte{translated_info}")
-        for orig, german in resolver.translated if resolver else []:
+        for orig, german in view.matches:
             print(f"  übersetzt: {orig} → {german}")
-        if resolver:
-            resolver.translated.clear()
         if opts.dry_run or opts.verbose:
             print("  " + format_parsed(parsed, new_name, payload["recipeIngredient"]).replace("\n", "\n  "))
         if not opts.dry_run:
@@ -229,14 +189,11 @@ class RecipeProcessor:
 
     def save_caches(self) -> None:
         """Persist translation caches (MyMemory and LibreTranslate); cheap if nothing changed."""
-        if self.text_translator:
-            self.text_translator.save()
-        elif self.libre:
-            self.libre.save()
+        self.translation.save()
 
     def report_usage(self) -> None:
         """Print the MyMemory character count for this processor's lifetime, if any."""
-        tt = self.text_translator
-        if tt and tt.primary and tt.primary.chars_sent:
-            limit = "50.000" if tt.primary.email else "5.000"
-            print(f"MyMemory: {tt.primary.chars_sent} Zeichen in diesem Lauf (Tageslimit ca. {limit})")
+        usage = self.translation.usage()
+        if usage:
+            chars, limit = usage
+            print(f"MyMemory: {chars} Zeichen in diesem Lauf (Tageslimit ca. {limit:,})".replace(",", "."))
