@@ -160,6 +160,16 @@ class TestResolver(unittest.TestCase):
         self.assertEqual(got, (400, "Gramm", "Sojaskyr", ""))
         self.assertEqual(created, ["Sojaskyr"])
 
+    def test_comma_between_adjectives_is_not_a_note(self):
+        # "Vegane, ungesüßte Reispops": the comma joins two adjectives, the food is not "Vegane"
+        got, created = resolve("Vegane, ungesüßte Reispops (nach Gefühl)")
+        self.assertEqual(got, (0, None, "Vegane ungesüßte Reispops", "nach Gefühl"))
+        self.assertEqual(created, ["Vegane ungesüßte Reispops"])
+        got, _ = resolve("1 Zwiebel, große, rote")  # rest ends lowercase: stays a note
+        self.assertEqual(got[2:], ("Zwiebel", "große, rote"))
+        got, _ = resolve("Kartoffeln, in Würfeln")  # rest starts with no adjective: stays a note
+        self.assertEqual(got[2:], ("Kartoffel", "in Würfeln"))
+
     def test_amount_phrase_after_food_goes_to_note(self):
         got, _ = resolve("350–400 g Austernpilze in 2 großen, möglichst flachen Clustern")
         self.assertEqual(got, (350, "Gramm", "Austernpilze", "350–400, in 2 großen, möglichst flachen Clustern"))

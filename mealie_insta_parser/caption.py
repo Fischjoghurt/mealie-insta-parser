@@ -498,6 +498,7 @@ def parse_caption(caption: str) -> ParsedRecipe:
     step_lines: list[tuple[str, str | None]] = []
     ing_title: str | None = None
     step_title: str | None = None
+    explicit_steps = False  # a step header was seen; from then on subheaders are step sections
 
     def add_ing(text: str) -> None:
         nonlocal ing_title
@@ -523,6 +524,7 @@ def parse_caption(caption: str) -> ParsedRecipe:
         is_h, rest = _match_header(line, STEP_HEADERS)
         if is_h:
             state = "steps"
+            explicit_steps = True
             step_title = None
             if rest:
                 step_lines.append((rest, None))
@@ -553,7 +555,8 @@ def parse_caption(caption: str) -> ParsedRecipe:
                 ing_title = sub
                 continue
             plain = strip_decoration(line)
-            head = _strip_descriptor(plain)
+            # a long "(nach Gefühl für den typischen Crunch)" must not make the line look like prose
+            head = re.sub(r"\s*\([^)]*\)", "", _strip_descriptor(plain)).strip() or plain
             score = ingredient_score(head)
             if score >= 2 or (score >= 1 and _word_count(head) <= 4 and not head.endswith(".")):
                 add_ing(line)
@@ -581,6 +584,11 @@ def parse_caption(caption: str) -> ParsedRecipe:
                 continue
             sub = _is_subheader(line)
             if sub and not STEP_NUMBER_RE.match(plain):
+                if not explicit_steps and _looks_like_ingredient_block(lines, idx + 1):
+                    # "👉 Kekse mixen …" inside a section ended the list; the next section is ingredients again
+                    state = "ingredients"
+                    ing_title = sub
+                    continue
                 step_title = sub
                 continue
             step_lines.append((line, step_title))

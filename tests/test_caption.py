@@ -107,6 +107,32 @@ class TestRealWorld(unittest.TestCase):
             "Fry the tofu until golden.",
         ])
 
+    def test_step_between_ingredient_sections(self):
+        # No "Zutaten:" header; a step line inside the first section must not
+        # turn the following ingredient sections into steps.
+        cap = (
+            "Veganer Cheesecake\n\n"
+            "Für den Boden:\n• 300 g vegane Haferkekse\n• 2 EL Backkakao\n"
+            "👉 Kekse und Kakao fein mixen und in die Springform drücken.\n\n"
+            "Für die Füllung:\n• 250 g vegane Mascarpone\n• 2 Päckchen Vanillezucker\n"
+            "• Vegane, ungesüßte Reispops (nach Gefühl für den typischen Crunch)\n\n"
+            "Für das Topping:\n• 100 ml vegane Schlagsahne\n• 10 g vegane Butter\n\n"
+            "Zubereitung:\n1. Mascarpone und Vanillezucker glatt rühren.\n2. Kalt genießen!"
+        )
+        r = parse_caption(cap)
+        self.assertEqual(texts(r.ingredients), [
+            "300 g vegane Haferkekse", "2 EL Backkakao", "250 g vegane Mascarpone",
+            "2 Päckchen Vanillezucker", "Vegane, ungesüßte Reispops (nach Gefühl für den typischen Crunch)",
+            "100 ml vegane Schlagsahne", "10 g vegane Butter",
+        ])
+        self.assertEqual(r.ingredients[2].title, "Für die Füllung")
+        self.assertEqual(r.ingredients[5].title, "Für das Topping")
+        self.assertEqual(texts(r.steps), [
+            "Kekse und Kakao fein mixen und in die Springform drücken.",
+            "Mascarpone und Vanillezucker glatt rühren.",
+            "Kalt genießen!",
+        ])
+
     def test_comma_descriptors_and_nutrition(self):
         cap = """Rezept 60/100 - Knusprige Bowl 🥔🌱
 
