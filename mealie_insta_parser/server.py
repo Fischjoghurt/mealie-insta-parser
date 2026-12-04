@@ -5,6 +5,11 @@ and answer 202. A single worker thread runs the jobs one after another through t
 shared `RecipeProcessor`, so there are never parallel PATCHes or duplicate unit/food
 creation. Any exception inside a job is logged and the worker keeps going.
 
+`POST /import` is the one synchronous route (Mealie's import hook, `RECIPE_IMPORT_HOOK_URL`):
+its job carries a `Reply` that the worker fills, and the handler waits for it and answers
+200 with `{"status": "updated" | "skipped" | "failed", "message": ...}`, which Mealie shows to
+the user on failure. The job still goes through the same queue.
+
 Extending: add a job kind (`JobKind` member + `Worker` handler in `_handlers`) and/or a POST
 route (`ParserServer.routes`: path -> function(body) -> list[Job], raising `BadRequest`
 for a 400).
@@ -21,13 +26,13 @@ import queue
 import sys
 import threading
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
 from .mealie import MealieError
-from .pipeline import RecipeProcessor, Status
+from .pipeline import _SKIP_MESSAGES, RecipeProcessor, RecipeResult, Status
 from .rebuild import SkipReason, is_instagram
 
 class JobKind(StrEnum):
@@ -36,6 +41,9 @@ class JobKind(StrEnum):
 
 MAX_BODY = 1024 * 1024  # bytes; Mealie payloads are a few KiB
 DEFAULT_BULK_DELAY = 10.0  # seconds; gives Mealie time to import a bulk batch in the background
+# seconds /import waits for its job; below Mealie's RECIPE_IMPORT_HOOK_TIMEOUT default (120 s),
+# so Mealie gets our message instead of running into its own timeout
+DEFAULT_IMPORT_TIMEOUT = 110.0
 
 
 def log(message: str) -> None:
@@ -51,12 +59,36 @@ class BadRequest(ValueError):
     """Raised by a route when the payload is unusable; answered with 400."""
 
 
+class ReplyStatus(StrEnum):
+    """What /import answers; Mealie only acts on FAILED (shown to the user as a warning)."""
+    UPDATED = "updated"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+@dataclass
+class Reply:
+    """Outcome of a job whose caller waits for it (POST /import). Filled once by the worker."""
+    status: ReplyStatus = ReplyStatus.FAILED
+    message: str = ""
+    done: threading.Event = field(default_factory=threading.Event)
+
+    def finish(self, status: ReplyStatus, message: str = "") -> None:
+        if not self.done.is_set():
+            self.status, self.message = status, message
+            self.done.set()
+
+    def as_json(self) -> dict:
+        return {"status": str(self.status), "message": self.message}
+
+
 @dataclass(frozen=True)
 class Job:
     kind: JobKind
     slug: str | None = None
     force: bool = False
     source: str = ""  # where the job came from, for log lines (e.g. "webhook")
+    reply: Reply | None = field(default=None, compare=False)  # only for jobs someone waits on
 
 
 class Worker:
@@ -67,7 +99,7 @@ class Worker:
         self.client = processor.client
         self.bulk_delay = bulk_delay
         self.jobs: queue.Queue[Job | None] = queue.Queue()
-        self._handlers: dict[JobKind, Callable[[Job], None]] = {
+        self._handlers: dict[JobKind, Callable[[Job], Reply | None]] = {
             JobKind.RECIPE: self._run_recipe, JobKind.ALL: self._run_all}
         self._thread: threading.Thread | None = None
         self._stopping = threading.Event()
@@ -110,11 +142,17 @@ class Worker:
                 break
             try:
                 self.processor.new_job()  # fresh units/foods from Mealie; translators retry after an outage
-                self._handlers[job.kind](job)
+                outcome = self._handlers[job.kind](job)
+                if job.reply and outcome:
+                    job.reply.finish(outcome.status, outcome.message)
             except Exception as e:  # one broken job must not stop the service
                 log_error(f"✗ {job.slug or 'Durchlauf'}: Auftrag fehlgeschlagen: {e!r}")
                 traceback.print_exc(file=sys.stderr)
+                if job.reply:
+                    job.reply.finish(ReplyStatus.FAILED, f"Auftrag fehlgeschlagen: {e!r}")
             finally:
+                if job.reply:  # a handler that returned nothing still must not leave the caller waiting
+                    job.reply.finish(ReplyStatus.FAILED, "kein Ergebnis")
                 self._save_caches()
         while True:  # shutting down: whatever is still queued is not run
             try:
@@ -132,20 +170,21 @@ class Worker:
             log_error(f"! Übersetzungs-Cache konnte nicht gespeichert werden: {e!r}")
         sys.stdout.flush()  # RecipeProcessor prints without flushing
 
-    def _run_recipe(self, job: Job) -> None:
+    def _run_recipe(self, job: Job) -> Reply:
         slug = job.slug
         try:
             recipe = self.client.get_recipe(slug)
         except MealieError as e:
             log_error(f"✗ {slug}: Rezept konnte nicht geladen werden: {e}")
-            return
+            return Reply(ReplyStatus.FAILED, f"Rezept konnte nicht geladen werden: {e}")
         if not is_instagram(recipe):
             log(f"= {slug}: kein Instagram-Rezept, übersprungen")
-            return
+            return Reply(ReplyStatus.SKIPPED, "kein Instagram-Rezept")
         result = self.processor.process(recipe, force=job.force)
         # The processor already printed the outcome line, except for this silent skip
         if result.reason is SkipReason.ALREADY_PARSED and not self.processor.options.verbose:
             log(f"= {slug}: hat bereits Zutaten/Schritte, übersprungen")
+        return _reply_for(result)
 
     def _run_all(self, job: Job) -> None:
         # Waiting here (not in the HTTP handler) keeps the response fast and the pass serialized
@@ -162,9 +201,24 @@ class Worker:
             f"{counts[Status.SKIPPED]} übersprungen, {counts[Status.FAILED]} fehlgeschlagen{stopped}")
 
 
+def _reply_for(result: RecipeResult) -> Reply:
+    """A skip that leaves the placeholders in place (no caption, no ingredients found) counts as
+    failed: the user imported an Instagram recipe and should learn that it was not parsed."""
+    if result.status is Status.UPDATED:
+        return Reply(ReplyStatus.UPDATED, f"{result.ingredients} Zutaten, {result.steps} Schritte")
+    if result.status is Status.FAILED:
+        return Reply(ReplyStatus.FAILED, result.error or "unbekannter Fehler")
+    message = _SKIP_MESSAGES[result.reason] if result.reason else ""
+    if result.reason is SkipReason.ALREADY_PARSED:
+        return Reply(ReplyStatus.SKIPPED, message)
+    return Reply(ReplyStatus.FAILED, message)
+
+
 def _log_dropped(job: Job) -> None:
     what = f"Rezept {job.slug}" if job.kind is JobKind.RECIPE else "Durchlauf"
     log(f"Auftrag verworfen ({what}, {job.source or job.kind}): Dienst wird beendet")
+    if job.reply:
+        job.reply.finish(ReplyStatus.FAILED, "Insta-Parser wird beendet")
 
 
 # --------------------------------------------------------------------------
@@ -216,10 +270,25 @@ def reparse_jobs(body: dict) -> list[Job]:
     return [Job(JobKind.RECIPE, slug=slug, force=True, source="reparse")]
 
 
+def import_job(body: dict) -> Job | None:
+    """Mealie import hook (RECIPE_IMPORT_HOOK_URL): one freshly imported recipe, unforced.
+    None when `orgURL` already shows it is no Instagram recipe, so other imports return at once."""
+    slug = body.get("slug")
+    if not slug or not isinstance(slug, str):
+        raise BadRequest("slug fehlt")
+    org_url = body.get("orgURL")
+    if isinstance(org_url, str) and not is_instagram({"orgURL": org_url}):
+        return None
+    log(f"Import: {slug}, Auftrag eingereiht")
+    return Job(JobKind.RECIPE, slug=slug, force=False, source="import", reply=Reply())
+
+
 class ParserServer:
     def __init__(self, processor: RecipeProcessor, host: str = "0.0.0.0", port: int = 8080,
-                 bulk_delay: float = DEFAULT_BULK_DELAY) -> None:
+                 bulk_delay: float = DEFAULT_BULK_DELAY,
+                 import_timeout: float = DEFAULT_IMPORT_TIMEOUT) -> None:
         self.worker = Worker(processor, bulk_delay=bulk_delay)
+        self.import_timeout = import_timeout
         self.routes: dict[str, Callable[[dict], list[Job]]] = {"/webhook": webhook_jobs, "/reparse": reparse_jobs}
         self._httpd = ThreadingHTTPServer((host, port), _handler_for(self))
         self._httpd.daemon_threads = True
@@ -288,8 +357,9 @@ def _handler_for(server: ParserServer):
                 self._reject(404, "Nicht gefunden")
 
         def do_POST(self) -> None:
-            route = server.routes.get(self.path.split("?")[0])
-            if route is None:
+            path = self.path.split("?")[0]
+            route = server.routes.get(path)
+            if route is None and path != "/import":
                 return self._reject(404, "Nicht gefunden")
             header = self.headers.get("Content-Length")
             if header is None:
@@ -309,12 +379,28 @@ def _handler_for(server: ParserServer):
                     raise BadRequest("Body ist kein gültiges JSON") from e
                 if not isinstance(body, dict):
                     raise BadRequest("Body ist kein JSON-Objekt")
+                if route is None:
+                    return self._import(import_job(body))
                 jobs = route(body)
             except BadRequest as e:
                 return self._reject(400, str(e))
             if not all([server.enqueue(job) for job in jobs]):  # each refused job is logged
                 return self._reject(503, "Dienst wird beendet")
             self._reply(202, {"queued": len(jobs)})
+
+        def _import(self, job: Job | None) -> None:
+            """Wait for the job and answer with its outcome (200 even on failure: the body says why)."""
+            if job is None:
+                return self._reply(200, Reply(ReplyStatus.SKIPPED, "kein Instagram-Rezept").as_json())
+            assert job.reply is not None
+            if not server.enqueue(job):  # finishes the reply as failed
+                return self._reply(503, job.reply.as_json())
+            if not job.reply.done.wait(server.import_timeout):
+                log(f"Import: {job.slug} nach {server.import_timeout:g}s nicht fertig, läuft weiter")
+                return self._reply(200, Reply(
+                    ReplyStatus.FAILED,
+                    f"nach {server.import_timeout:g}s nicht fertig, wird im Hintergrund weiter geparst").as_json())
+            self._reply(200, job.reply.as_json())
 
         def log_message(self, *args) -> None:
             pass  # own German log lines instead of the access log

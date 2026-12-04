@@ -148,6 +148,11 @@ echten Zutaten/Schritte haben. Findet der Parser keine Zutaten, bleibt das Rezep
 Im Betrieb läuft der Parser als Dienst `serve` neben Mealie im selben Compose. Statt regelmäßig
 abzufragen, wird er von Mealie angestoßen:
 
+- `POST /import`: Import-Hook einer Mealie-Version mit `RECIPE_IMPORT_HOOK_URL` (der eigene Fork,
+  siehe „Import-Hook“ unten). Mealie ruft ihn nach jedem URL-/HTML-Import auf, auch beim
+  Massenimport, und **wartet**, bis das Rezept geparst ist. Erst dann landet man im Rezept. Klappt
+  es nicht (keine Zutaten erkannt, Mealie-API-Fehler, Dienst nicht erreichbar), zeigt Mealie die
+  Meldung als Warnung an (beim Massenimport im Bericht); das Rezept bleibt erhalten.
 - `POST /webhook`: Mealie-Benachrichtiger, Event „Rezept erstellt“. Ein Einzelimport parst genau
   dieses Rezept; ein Massenimport (Event ohne Rezept-Slug) startet nach `--bulk-delay` Sekunden
   (Standard: 10) einen Durchlauf über alle unverarbeiteten Instagram-Rezepte.
@@ -155,8 +160,10 @@ abzufragen, wird er von Mealie angestoßen:
   der gespeicherten Notiz „Original-Caption“.
 - `GET /status`: Healthcheck des Containers.
 
-Aufträge laufen nacheinander in einer Warteschlange. Mealie bekommt sofort `202` zurück, das
-Ergebnis steht nur im Log. Der Port ist `--port`, sonst die Umgebungsvariable `PORT`, sonst 8080.
+Aufträge laufen nacheinander in einer Warteschlange. Bei `/webhook` und `/reparse` bekommt Mealie
+sofort `202` zurück, das Ergebnis steht nur im Log. `/import` antwortet erst mit dem Ergebnis
+(höchstens `--import-timeout` Sekunden, Standard 110; danach wird im Hintergrund weiter geparst und
+Mealie bekommt eine Warnung). Der Port ist `--port`, sonst die Umgebungsvariable `PORT`, sonst 8080.
 Beim Stoppen (`docker stop`) wird nur der laufende Auftrag zu Ende gebracht; noch wartende Aufträge
 werden mit einer Log-Zeile verworfen.
 
@@ -194,7 +201,20 @@ werden mit einer Log-Zeile verworfen.
    docker compose up -d --build
    ```
 
-6. **Benachrichtiger** in Mealie anlegen: *Haushalt → Benachrichtiger → Erstellen*
+6. **Mit Import-Hook** (Mealie-Fork mit `RECIPE_IMPORT_HOOK_URL`): im Mealie-Service setzen und
+   Schritt 7 weglassen:
+
+   ```yaml
+   environment:
+     RECIPE_IMPORT_HOOK_URL: http://insta-parser:8080/import
+     # RECIPE_IMPORT_HOOK_TIMEOUT: 120   # größer als --import-timeout des Parsers halten
+   ```
+
+   Andere Rezepte (kein `instagram.com` in der URL) beantwortet der Parser sofort mit „skipped“,
+   ohne Mealie abzufragen. Ein noch eingerichteter Benachrichtiger schadet nicht: Sein Event kommt
+   erst nach dem Parsen an und wird als „bereits geparst“ übersprungen.
+
+7. **Ohne Import-Hook** (Mealie von upstream): **Benachrichtiger** in Mealie anlegen: *Haushalt → Benachrichtiger → Erstellen*
    - Name: z. B. „Insta-Parser“
    - Apprise-URL: `json://insta-parser:8080/webhook`
    - Events: **nur** „Rezept erstellt“ anhaken.
@@ -204,15 +224,16 @@ werden mit einer Log-Zeile verworfen.
    anstoßen (Schleife). Der Dienst ignoriert zwar alle anderen Events, sie erzeugen aber unnötige
    Anfragen und Log-Zeilen.
 
-7. **Rezeptaktion** anlegen: *Daten → Rezeptaktionen → Erstellen*
+8. **Rezeptaktion** anlegen: *Daten → Rezeptaktionen → Erstellen*
    - Name: „Instagram neu parsen“
    - Typ: POST
    - URL: `http://insta-parser:8080/reparse`
 
    Die Aktion erscheint dann im Menü jedes Rezepts und parst es neu.
 
-8. **`HTTP_ALLOW_LIST`**: Mealie ruft nur Adressen auf, die in `HTTP_ALLOW_LIST` erlaubt sind. Die
-   Liste muss das Docker-Netz enthalten, im Mealie-Service z. B.:
+9. **`HTTP_ALLOW_LIST`**: Mealie ruft Benachrichtiger und Rezeptaktionen nur für Adressen auf, die
+   in `HTTP_ALLOW_LIST` erlaubt sind (der Import-Hook braucht das nicht). Die Liste muss das
+   Docker-Netz enthalten, im Mealie-Service z. B.:
 
    ```yaml
    environment:

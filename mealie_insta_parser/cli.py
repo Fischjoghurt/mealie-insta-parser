@@ -21,7 +21,7 @@ from .caption import better_name, extract_caption, parse_caption
 from .mealie import MealieClient, MealieError
 from .pipeline import ProcessOptions, RecipeProcessor, Status, format_parsed
 from .rebuild import is_instagram
-from .server import DEFAULT_BULK_DELAY, ParserServer
+from .server import DEFAULT_BULK_DELAY, DEFAULT_IMPORT_TIMEOUT, ParserServer
 
 DEFAULT_PORT = 8080
 
@@ -120,7 +120,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         except ValueError:
             sys.exit(f"PORT ist keine gültige Portnummer: {os.environ['PORT']!r}")
     server = ParserServer(RecipeProcessor(client, _options(args)), host=args.host, port=port,
-                          bulk_delay=args.bulk_delay)
+                          bulk_delay=args.bulk_delay, import_timeout=args.import_timeout)
 
     def on_sigterm(signum, frame):  # docker stop sends SIGTERM; shut down cleanly
         # A second SIGTERM/Ctrl+C during shutdown must not interrupt it with a traceback
@@ -181,6 +181,10 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--port", type=int, default=None, help=f"Port (Standard: PORT oder {DEFAULT_PORT})")
     ps.add_argument("--bulk-delay", type=float, default=DEFAULT_BULK_DELAY,
                     help=f"Wartezeit in s vor dem Durchlauf nach einem Massenimport (Standard: {DEFAULT_BULK_DELAY:g})")
+    ps.add_argument("--import-timeout", type=float, default=DEFAULT_IMPORT_TIMEOUT,
+                    help="Höchstens so viele s wartet /import auf das Ergebnis, danach wird im Hintergrund "
+                         "weiter geparst; kleiner als RECIPE_IMPORT_HOOK_TIMEOUT in Mealie halten "
+                         f"(Standard: {DEFAULT_IMPORT_TIMEOUT:g})")
     ps.set_defaults(func=cmd_serve)
 
     return p
