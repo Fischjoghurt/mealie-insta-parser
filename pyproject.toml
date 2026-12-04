@@ -3,13 +3,15 @@ name = "mealie-insta-parser"
 version = "0.1.0"
 description = "Parst Instagram-Reel-Captions in Mealie zu Zutaten und Zubereitungsschritten"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = []
 
 [project.scripts]
 mealie-insta-parser = "mealie_insta_parser.cli:main"
 
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
