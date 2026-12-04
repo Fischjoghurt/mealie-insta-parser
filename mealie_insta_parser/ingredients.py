@@ -134,6 +134,8 @@ def parse_ingredient(text: str) -> ParsedIngredient:
         p.note_parts.append(re.sub(r"(?<=\w)-$", "", m.strip()))
     s = re.sub(r"\s+", " ", re.sub(r"\s*\([^)]*\)\s*", " ", s)).strip()
 
+    # "Vegane, ungesüßte Reispops": a comma between two equally inflected adjectives before a noun
+    s = re.sub(r"(?i)\b([a-zäöüß]+(e|er|es|en|em)), ([a-zäöüß]+\2) (?=[A-ZÄÖÜ][^,]*$)", r"\1 \3 ", s)
     # descriptor after the first comma: "Paprikapulver, edelsüß"
     cm = re.search(r",(?!\d)", s)  # not the decimal comma in "0,5 l"
     if cm:
