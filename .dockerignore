@@ -15,3 +15,4 @@ docker-compose*.yml
 Dockerfile
 .dockerignore
 *.md
+!README.md

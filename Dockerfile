@@ -7,7 +7,7 @@ ENV PYTHONUNBUFFERED=1 \
     XDG_CACHE_HOME=/cache
 
 WORKDIR /app
-COPY pyproject.toml ./
+COPY pyproject.toml README.md LICENSE ./
 COPY mealie_insta_parser ./mealie_insta_parser
 RUN pip install . \
     && rm -rf /app/build /app/*.egg-info \
