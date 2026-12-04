@@ -1,5 +1,29 @@
 # mealie-insta-parser
 
+> **English summary**
+>
+> Mealie imports Instagram reels only through its OpenGraph fallback: the whole caption ends up in
+> the recipe **description**, and ingredients and instructions are just placeholders ("Could not
+> detect ingredients / instructions"). mealie-insta-parser reads those recipes through the Mealie
+> API, parses the caption heuristically and writes structured ingredients (quantity, unit, food,
+> note, sections), steps, servings, times and tips back into the recipe. The original caption is
+> kept as a note.
+>
+> - **No AI, no dependencies:** plain Python 3.11+ standard library, rule-based parsing.
+> - **Matches your Mealie data:** ingredients are matched against your existing units and foods
+>   (names, plurals, aliases); missing ones are created, or left in the note with `--no-create`.
+> - **Runs as a CLI or as a service:** one-off runs with `--dry-run`, a polling `watch` mode, or a
+>   Docker service that Mealie triggers through its notifier, a recipe action or an import hook
+>   (the hook needs the [Mealie fork](https://github.com/Fischjoghurt/mealie/tree/personal-import-hook)).
+> - **Optional translation** of English recipes to German via self-hosted LibreTranslate and
+>   MyMemory.
+>
+> **Made for a German Mealie instance:** captions in German and English are both parsed, but unit
+> and food names, translations, CLI output and this documentation are German. Using it with
+> another language would need changes to the built-in vocabulary.
+>
+> Licensed under the [MIT License](LICENSE).
+
 Mealie importiert Instagram-Reels nur per OpenGraph-Fallback: Der Caption-Text landet in der
 **Beschreibung**, Zutaten und Schritte sind nur Platzhalter („Could not detect ingredients /
 instructions“). Dieses Tool liest solche Rezepte über die Mealie-API, zerlegt die Caption

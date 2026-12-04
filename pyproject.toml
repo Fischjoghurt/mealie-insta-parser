@@ -1,7 +1,8 @@
 [project]
 name = "mealie-insta-parser"
 version = "0.1.0"
-description = "Parst Instagram-Reel-Captions in Mealie zu Zutaten und Zubereitungsschritten"
+description = "Turns Instagram reel captions imported into Mealie into structured ingredients and steps"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
