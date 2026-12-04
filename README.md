@@ -148,8 +148,9 @@ echten Zutaten/Schritte haben. Findet der Parser keine Zutaten, bleibt das Rezep
 Im Betrieb läuft der Parser als Dienst `serve` neben Mealie im selben Compose. Statt regelmäßig
 abzufragen, wird er von Mealie angestoßen:
 
-- `POST /import`: Import-Hook einer Mealie-Version mit `RECIPE_IMPORT_HOOK_URL` (der eigene Fork,
-  siehe „Import-Hook“ unten). Mealie ruft ihn nach jedem URL-/HTML-Import auf, auch beim
+- `POST /import`: Import-Hook einer Mealie-Version mit `RECIPE_IMPORT_HOOK_URL`. Den Hook gibt es
+  nur im Fork [`Fischjoghurt/mealie`, Branch `personal-import-hook`](https://github.com/Fischjoghurt/mealie/tree/personal-import-hook),
+  nicht im offiziellen Mealie; dort `/webhook` verwenden (siehe Einrichtung, Schritt 7). Mealie ruft ihn nach jedem URL-/HTML-Import auf, auch beim
   Massenimport, und **wartet**, bis das Rezept geparst ist. Erst dann landet man im Rezept. Klappt
   es nicht (keine Zutaten erkannt, Mealie-API-Fehler, Dienst nicht erreichbar), zeigt Mealie die
   Meldung als Warnung an (beim Massenimport im Bericht); das Rezept bleibt erhalten.
@@ -201,8 +202,9 @@ werden mit einer Log-Zeile verworfen.
    docker compose up -d --build
    ```
 
-6. **Mit Import-Hook** (Mealie-Fork mit `RECIPE_IMPORT_HOOK_URL`): im Mealie-Service setzen und
-   Schritt 7 weglassen:
+6. **Mit Import-Hook** (nur mit Mealie aus dem
+   [Fork, Branch `personal-import-hook`](https://github.com/Fischjoghurt/mealie/tree/personal-import-hook)):
+   `RECIPE_IMPORT_HOOK_URL` im Mealie-Service setzen und Schritt 7 weglassen:
 
    ```yaml
    environment:

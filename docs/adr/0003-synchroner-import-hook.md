@@ -9,7 +9,8 @@ Fork leicht mit upstream aktuell bleibt.
 
 ## Entscheidung
 
-- Der Mealie-Fork bekommt einen generischen **Import-Hook** (`RECIPE_IMPORT_HOOK_URL`): Nach dem
+- Der Mealie-Fork ([`Fischjoghurt/mealie`, Branch `personal-import-hook`](https://github.com/Fischjoghurt/mealie/tree/personal-import-hook))
+  bekommt einen generischen **Import-Hook** (`RECIPE_IMPORT_HOOK_URL`): Nach dem
   Speichern eines URL-/HTML-Imports (auch Massenimport) schickt Mealie Slug und `orgURL` per POST
   und wartet auf `{"status", "message"}`. Mealie kennt Instagram nicht; der Dienst entscheidet selbst.
 - Der Parser bietet dafür `POST /import` an. Der Auftrag läuft durch dieselbe Warteschlange wie alle
