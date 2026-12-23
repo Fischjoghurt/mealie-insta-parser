@@ -17,7 +17,7 @@ import os
 import sys
 import time
 
-from .caption import better_name, extract_caption, parse_caption
+from .caption import better_name, extract_caption, german_part, parse_caption
 from .mealie import MealieClient, MealieError
 from .pipeline import ProcessOptions, RecipeProcessor, Status, format_parsed
 from .rebuild import is_instagram
@@ -28,7 +28,7 @@ DEFAULT_PORT = 8080
 
 def cmd_parse_text(args: argparse.Namespace) -> int:
     text = sys.stdin.read() if args.file == "-" else open(args.file, encoding="utf-8").read()
-    caption = extract_caption(text)
+    caption = german_part(extract_caption(text))
     parsed = parse_caption(caption)
     if args.json:
         from dataclasses import asdict

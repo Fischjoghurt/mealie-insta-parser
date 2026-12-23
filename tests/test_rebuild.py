@@ -217,6 +217,16 @@ class TestFillOnlyEmpty(RebuildCase):
             self.assertNotIn(key, payload)
 
 
+class TestBilingualCaption(unittest.TestCase):
+    def test_german_version_is_parsed_and_note_keeps_everything(self):
+        german = "Einfache Suppe für alle\nZutaten:\n1 Kürbis\n500 ml Brühe\nZubereitung:\nDen Kürbis mit der Brühe kochen."
+        english = "Easy soup for the family\nIngredients:\n1 pumpkin\n500 ml broth\nMethod:\nCook the pumpkin in the broth."
+        caption = f"{english}\n-\n{german}"
+        r = rebuild_recipe(recipe(caption), translation=Translation(), resolver=lambda: None)
+        self.assertEqual([i["note"] for i in r.payload["recipeIngredient"]], ["1 Kürbis", "500 ml Brühe"])
+        self.assertEqual(caption_notes(r.payload)[0]["text"], caption)
+
+
 class TestResult(RebuildCase):
     def test_name_and_parsed(self):
         result = self.rebuild(recipe(name='Chef on Instagram: "…"'))
