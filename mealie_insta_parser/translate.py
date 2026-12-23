@@ -227,11 +227,15 @@ _DE_WORDS = {"und", "der", "die", "das", "mit", "für", "bis", "minuten", "den",
              "ein", "eine", "im", "in", "ist", "oder", "von", "dem", "etwas", "geben", "lassen", "alles"}
 
 
+def language_counts(text: str) -> tuple[int, int]:
+    """Number of (English, German) function words in `text`."""
+    words = re.findall(r"[a-zäöüß]+", text.lower())
+    return sum(w in _EN_WORDS for w in words), sum(w in _DE_WORDS for w in words)
+
+
 def detect_language(text: str) -> str | None:
     """'en', 'de' or None if unclear."""
-    words = re.findall(r"[a-zäöüß]+", text.lower())
-    en = sum(w in _EN_WORDS for w in words)
-    de = sum(w in _DE_WORDS for w in words)
+    en, de = language_counts(text)
     if en + de < 3:
         return None
     if en >= 2 * de:

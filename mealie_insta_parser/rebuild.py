@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Callable
 
-from .caption import ParsedRecipe, better_name, extract_caption, parse_caption
+from .caption import ParsedRecipe, better_name, extract_caption, german_part, parse_caption
 from .ingredients import Resolver, parse_ingredient, split_combined
 
 if TYPE_CHECKING:
@@ -111,12 +111,14 @@ def rebuild_recipe(recipe: dict, *, translation: Translation,
     caption = _caption(recipe)
     if not caption:
         return SkipReason.NO_CAPTION
-    parsed = parse_caption(caption)
+    # Bilingual captions: only the German version counts; the note keeps the full caption.
+    source = german_part(caption)
+    parsed = parse_caption(source)
     if not parsed.ok:
         return SkipReason.NO_INGREDIENTS
 
-    name = None if keep_name else better_name(recipe.get("name"), caption)
-    view = translation.for_recipe(caption)
+    name = None if keep_name else better_name(recipe.get("name"), source)
+    view = translation.for_recipe(source)
     name = view.apply(parsed, name)
     payload = build_patch(recipe, parsed, caption, name, caption_note=caption_note,
                           resolver=resolver(), view=view)

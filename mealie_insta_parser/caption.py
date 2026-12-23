@@ -10,6 +10,8 @@ import html
 import re
 from dataclasses import dataclass, field
 
+from .translate import detect_language, language_counts
+
 # --------------------------------------------------------------------------
 # Result model
 # --------------------------------------------------------------------------
@@ -103,7 +105,7 @@ STEP_VERBS = [
     "back", "koch", "brat", "schneid", "lass", "stell", "leg", "streu", "füll",
     "form", "knete", "schlag", "würz", "servier", "verteil", "erhitz", "nimm",
     "nehmen", "zuerst", "anschließend", "danach", "dann", "nun", "jetzt", "zum schluss",
-    "zum schluß", "am ende",
+    "zum schluß", "am ende", "ablöschen", "passieren",
     # English
     "add", "mix", "bake", "cook", "stir", "preheat", "place", "pour", "combine",
     "heat", "cut", "chop", "dice", "slice", "serve", "whisk", "let", "put", "fry",
@@ -111,7 +113,7 @@ STEP_VERBS = [
     "simmer", "boil", "drain", "grill", "roast", "toss", "sprinkle", "garnish",
     "melt", "beat", "knead", "shape", "cover", "refrigerate", "chill", "marinate",
     "saute", "sauté", "wash", "peel", "grate", "squeeze", "enjoy", "start", "first",
-    "then", "next", "finally", "once", "meanwhile", "in a", "in the", "using",
+    "then", "next", "finally", "once", "meanwhile", "in a", "in the", "using", "deglaze", "strain",
 ]
 PROMO_PATTERNS = [
     r"\bfolg[te]?\b", r"\bfollow", r"link in (der |meiner )?bio", r"\bspeicher",
@@ -158,6 +160,10 @@ EMOJI_RE = re.compile(
 )
 KEYCAP_RE = re.compile(r"(\d)️?⃣")
 BULLET_RE = re.compile(r"^[\s\-–—•·*▪▫►▶➤➔→✓✔☑✅○●◦◆◇■□+>~|]+")
+# A real list bullet at the start of a line ("-2 EL Mehl", "• Salz"), not an emoji
+_LIST_BULLET_RE = re.compile(r"^\s*[\-–—•·*▪▫●○◦]\s*\w")
+# "REZEPT (4-5 Portionen, 20min Zubereitungszeit):" announces the recipe, it describes nothing
+_RECIPE_LABEL_RE = re.compile(r"^(?:rezept|recipe)\s*(?:\([^)]*\))?\s*:?$", re.IGNORECASE)
 STEP_NUMBER_RE = re.compile(
     r"^(?:(?:schritt|step)\s*\d+\s*[:.)\-–]?|\d{1,2}\s*[.)\-–:](?!\d)|\(\d{1,2}\))\s*",
     re.IGNORECASE,
@@ -315,6 +321,32 @@ def extract_caption(description: str | None, name: str | None = None) -> str:
         if mt:
             text = re.sub(r"[\"“”«»]\s*\.?\s*$", "", mt.group("rest"))
     return text.strip()
+
+
+def german_part(caption: str) -> str:
+    """The German version of a caption that holds the same recipe in English and German.
+
+    The versions must be separated by a blank or decoration-only line ("-", "🇩🇪") and each must
+    parse as a recipe of its own; otherwise the caption is returned unchanged.
+    """
+    lines = caption.splitlines()
+    best, best_score = caption, 0
+    for i, line in enumerate(lines):
+        if re.search(r"\w", line):
+            continue
+        first, second = "\n".join(lines[:i]), "\n".join(lines[i + 1:])
+        langs = detect_language(first), detect_language(second)
+        if langs == ("en", "de"):
+            german, english = second, first
+        elif langs == ("de", "en"):
+            german, english = first, second
+        else:
+            continue
+        (de_en, de_de), (en_en, en_de) = language_counts(german), language_counts(english)
+        score = de_de - de_en + en_en - en_de  # highest where the languages separate most cleanly
+        if score > best_score and all(len(parse_caption(p).ingredients) >= 2 for p in (german, english)):
+            best, best_score = german.strip(), score
+    return best
 
 
 def better_name(name: str | None, caption: str) -> str | None:
@@ -499,19 +531,28 @@ def parse_caption(caption: str) -> ParsedRecipe:
     ing_title: str | None = None
     step_title: str | None = None
     explicit_steps = False  # a step header was seen; from then on subheaders are step sections
+    # Interleaved recipes ("-2 EL Mehl" / "Einrühren" / "-500ml Wasser" / …): ingredients are
+    # bulleted, the steps between them are not.
+    all_bulleted = True  # every ingredient line so far had a bullet
+    interleaved = False
+    group: list[str] = []  # ingredients since the last step
+    groups: dict[int, list[str]] = {}  # index in step_lines -> ingredients listed right before it
 
     def add_ing(text: str) -> None:
-        nonlocal ing_title
+        nonlocal ing_title, all_bulleted
         text = strip_decoration(text)
         for piece in _split_inline_ingredients(text) if ("," in text or ";" in text or _word_count(text) > 5) else [text]:
             cleaned = _clean_ingredient(piece)
             if cleaned and not is_promo(cleaned):
                 result.ingredients.append(Ingredient(cleaned, ing_title))
+                group.append(cleaned)
+                all_bulleted = all_bulleted and bulleted
                 ing_title = None
 
     for idx, line in enumerate(lines):
         if not line:
             continue
+        bulleted = bool(_LIST_BULLET_RE.match(line))
 
         # ---- explicit headers --------------------------------------------
         is_h, rest = _match_header(line, INGREDIENT_HEADERS)
@@ -539,15 +580,24 @@ def parse_caption(caption: str) -> ParsedRecipe:
             continue
 
         # ---- implicit content ---------------------------------------------
+        if state == "steps" and not explicit_steps and groups and bulleted and ingredient_score(
+                _strip_descriptor(strip_decoration(line))) >= 1:
+            state = "ingredients"
+            interleaved = True
+
         if state == "intro":
             if not has_ing_header and _looks_like_ingredient_block(lines, idx):
                 state = "ingredients"
                 # "Für die Austernpilze" directly above the first block is its section title, not intro
                 if intro and idx and lines[idx - 1] == intro[-1] and _is_subheader(intro[-1]):
-                    ing_title = _is_subheader(intro.pop())
+                    if not _RECIPE_LABEL_RE.match(strip_decoration(intro[-1])):
+                        ing_title = _is_subheader(intro.pop())
             else:
                 intro.append(line)
                 continue
+
+        if state == "ingredients" and interleaved and not bulleted and not _is_subheader(line):
+            state = "steps"
 
         if state == "ingredients":
             sub = _is_subheader(line)
@@ -558,7 +608,7 @@ def parse_caption(caption: str) -> ParsedRecipe:
             # a long "(nach Gefühl für den typischen Crunch)" must not make the line look like prose
             head = re.sub(r"\s*\([^)]*\)", "", _strip_descriptor(plain)).strip() or plain
             score = ingredient_score(head)
-            if score >= 2 or (score >= 1 and _word_count(head) <= 4 and not head.endswith(".")):
+            if score >= 2 or (score >= 1 and (interleaved or _word_count(head) <= 4) and not head.endswith(".")):
                 add_ing(line)
                 continue
             if "," in plain and score >= 0 and len(_split_inline_ingredients(plain)) > 2:
@@ -591,6 +641,9 @@ def parse_caption(caption: str) -> ParsedRecipe:
                     continue
                 step_title = sub
                 continue
+            if group and all_bulleted and not bulleted and not explicit_steps:
+                groups[len(step_lines)] = group
+            group = []
             step_lines.append((line, step_title))
             step_title = None
             continue
@@ -603,8 +656,14 @@ def parse_caption(caption: str) -> ParsedRecipe:
             result.notes[-1] = (title, f"{text}\n{plain}" if text else plain)
 
     # ---- build steps ------------------------------------------------------
-    cleaned_steps = [(_clean_step(t), title) for t, title in step_lines]
-    cleaned_steps = [(t, title) for t, title in cleaned_steps if t and _word_count(t) >= 2]
+    cleaned_steps = []
+    for i, (line, title) in enumerate(step_lines):
+        text = _clean_step(line)
+        if interleaved and i in groups and text:
+            # "Einrühren" only makes sense together with the ingredients listed above it
+            text = f"{', '.join(g.rstrip('.') for g in groups[i])}: {text}"
+        if _word_count(text) >= 2:
+            cleaned_steps.append((text, title))
     if len(cleaned_steps) == 1 and len(_split_sentences(cleaned_steps[0][0])) > 1:
         text, title = cleaned_steps[0]
         cleaned_steps = [(s, title if i == 0 else None) for i, s in enumerate(_split_sentences(text)) if _word_count(s) >= 2]
@@ -613,7 +672,7 @@ def parse_caption(caption: str) -> ParsedRecipe:
 
     # ---- description ------------------------------------------------------
     desc_lines = [strip_decoration(l) for l in intro]
-    desc_lines = [l for l in desc_lines if l and not is_promo(l)]
+    desc_lines = [l for l in desc_lines if l and not is_promo(l) and not _RECIPE_LABEL_RE.match(l)]
     result.description = "\n".join(desc_lines).strip()
     return result
 

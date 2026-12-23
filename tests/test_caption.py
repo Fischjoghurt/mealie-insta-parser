@@ -1,6 +1,6 @@
 import unittest
 
-from mealie_insta_parser.caption import better_name, extract_caption, parse_caption
+from mealie_insta_parser.caption import better_name, extract_caption, german_part, parse_caption
 
 
 def texts(items):
@@ -76,6 +76,78 @@ Save this for later! #healthy"""
         self.assertEqual(texts(r.ingredients), ["1 Dose Kichererbsen", "2 EL Tahin", "1 Zitrone", "1 Knoblauchzehe"])
         self.assertEqual(texts(r.steps), ["Alles in den Mixer geben und cremig pürieren."])
         self.assertEqual(r.description, "Bester Hummus")
+
+
+GRAVY_EN = """BEST VEGAN GRAVY 😋
+This is the perfect addition to all kind of festive and hearty meals!
+RECIPE (4-5 servings, 20min prep time):
+-1 onion
+-150g mushrooms
+Roughly chop everything and fry in a little oil for 5-8mins.
+-2 Tbsp flour
+Stir it in
+-1/4 cup (60ml) red wine or grape juice
+Deglaze the pot with it
+-2 cups (500ml) water
+-salt and pepper to taste
+-a pinch of sugar
+Let it simmer 10-15mins.
+Strain through a sieve."""
+GRAVY_DE = """BESTE VEGANE BRATENSAUCE 😋
+Das ist die perfekte Ergänzung für alle Arten von festlichen Gerichten!
+REZEPT (4-5 Portionen, 20min Zubereitungszeit):
+-1 Zwiebel
+-150 g Pilze
+Alles grob hacken und in etwas Öl 5-8 Minuten anbraten.
+-2 EL Mehl
+Einrühren
+-60ml Rotwein oder Traubensaft
+Den Topf damit ablöschen
+-500ml Wasser
+-Salz und Pfeffer nach Geschmack
+-eine Prise Zucker
+10-15 Minuten köcheln lassen.
+Durch ein Sieb passieren."""
+
+
+class TestBilingual(unittest.TestCase):
+    def test_german_part_in_either_order(self):
+        for sep in ("\n-\n", "\n\n", "\n🇩🇪\n"):
+            self.assertEqual(german_part(GRAVY_EN + sep + GRAVY_DE), GRAVY_DE)
+            self.assertEqual(german_part(GRAVY_DE + sep + GRAVY_EN), GRAVY_DE)
+
+    def test_blank_lines_inside_the_versions(self):
+        en, de = (c.replace("\nRECIPE", "\n\nRECIPE").replace("\nREZEPT", "\n\nREZEPT") for c in (GRAVY_EN, GRAVY_DE))
+        self.assertEqual(german_part(f"{en}\n\n{de}"), de)
+
+    def test_unchanged_without_second_recipe(self):
+        for cap in (GRAVY_EN, GRAVY_DE, GRAVY_EN + "\n\nDas ist die beste Sauce für alle und mit etwas Liebe gemacht.", ""):
+            self.assertEqual(german_part(cap), cap)
+
+
+class TestInterleaved(unittest.TestCase):
+    def test_steps_between_bulleted_ingredients(self):
+        r = parse_caption(GRAVY_DE)
+        self.assertEqual(texts(r.ingredients), [
+            "1 Zwiebel", "150 g Pilze", "2 EL Mehl", "60ml Rotwein oder Traubensaft", "500ml Wasser",
+            "Salz und Pfeffer nach Geschmack", "eine Prise Zucker"])
+        self.assertEqual(texts(r.steps), [
+            "1 Zwiebel, 150 g Pilze: Alles grob hacken und in etwas Öl 5-8 Minuten anbraten.",
+            "2 EL Mehl: Einrühren",
+            "60ml Rotwein oder Traubensaft: Den Topf damit ablöschen",
+            "500ml Wasser, Salz und Pfeffer nach Geschmack, eine Prise Zucker: 10-15 Minuten köcheln lassen.",
+            "Durch ein Sieb passieren."])
+        self.assertNotIn("REZEPT", r.description)
+        self.assertIsNone(r.ingredients[0].title)
+
+    def test_english(self):
+        r = parse_caption(GRAVY_EN)
+        self.assertEqual(len(r.ingredients), 7)
+        self.assertEqual(len(r.steps), 5)
+
+    def test_plain_list_gets_no_ingredient_prefix(self):
+        r = parse_caption("- 200 g Mehl\n- 2 Eier\nAlles gut verrühren.\nIm Ofen 20 Minuten backen.")
+        self.assertEqual(texts(r.steps), ["Alles gut verrühren.", "Im Ofen 20 Minuten backen."])
 
 
 class TestRealWorld(unittest.TestCase):
